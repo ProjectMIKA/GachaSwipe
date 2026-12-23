@@ -1,0 +1,16 @@
+#!/bin/sh
+# MIKA'S SYNC TRIPWIRE — block commits that edit the shared core without
+# syncing it to GachaSwipe-Web. Installed via `npm run setup:hooks`
+# (git config core.hooksPath scripts/githooks).
+#
+# Escape hatch (one deliberate mid-cycle drift commit):
+#   GS_ALLOW_DRIFT=1 git commit ...
+#
+# Thin by design: all logic lives in scripts/sync-web-pipeline.cjs --pre-commit.
+
+if ! command -v node >/dev/null 2>&1; then
+    echo "[SYNC-WEB] node not found - drift tripwire skipped (install Node >= 18 to arm it)"
+    exit 0
+fi
+
+exec node "$(git rev-parse --show-toplevel)/scripts/sync-web-pipeline.cjs" --pre-commit

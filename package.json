@@ -12,7 +12,12 @@
     "lint": "eslint src",
     "test": "node --test tests/",
     "update-sdk": "node update-sdk.js",
-    "sync-public": "node scripts/sync-public.cjs"
+    "sync-public": "node scripts/sync-public.cjs",
+    "sync-web": "node scripts/sync-web-pipeline.cjs --apply --verify",
+    "sync:plan": "node scripts/sync-web-pipeline.cjs --plan",
+    "sync:commit": "node scripts/sync-web-pipeline.cjs --commit",
+    "check:sync": "node scripts/sync-web-core.cjs --check",
+    "setup:hooks": "node scripts/setup-hooks.cjs"
   },
   "dependencies": {
     "@layla-network/sdk": "^7.6.2",

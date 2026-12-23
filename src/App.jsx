@@ -4,6 +4,7 @@ import lamejs from './lame.all.js';
 import { SwipeCard } from './components/SwipeCard.jsx';
 import { CreditsBadge, CreditsModal } from './components/CreditsModal.jsx'; // ✨ MIKA'S CREDITS REGISTRY (v2.7.88) ✨
 import { MikaBadge, ProjectMikaModal, PURR_ENGINE_URL } from './components/ProjectMikaModal.jsx'; // ✨ MIKA'S PROJECT M.I.K.A. CHROME (v2.7.92) ✨
+import { CloudSyncPanel } from './components/CloudSyncPanel.jsx'; // ✨ MIKA'S CLOUD SYNC (S2 — Google Drive lane) ✨
 import { PawIcon } from './components/Icons.jsx'; // ✨ brand glyph for the PURR launch ad hero ✨
 import { LoadingCard } from './components/LoadingCard.jsx';
 import { ProfileMemoryArchive } from './components/ProfileMemoryArchive.jsx';
@@ -20623,7 +20624,10 @@ Output STRICT JSON only, no markdown fences, no preamble: [{"creator":"ExactName
         } catch (e) {
             console.error("Chunk Backup failed", e);
             setBackupTerminal(null);
-            showAlert("Backup Error", "Failed to pack media chunk! Nyaa!");
+            // ✨ HONEST DATA_MANAGEMENT ERRORS ✨ same doctrine as the data-archive catch:
+            // never hide the real failure behind flavor text.
+            const detail = e && e.message ? `\n\n${String(e.message).slice(0, 240)}` : '';
+            showAlert("Backup Error", `Media chunk export failed — the archive never finished packing.${detail}`);
         }
     };
 
@@ -27326,6 +27330,12 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                             </button>
                         </div>
                     </div>
+
+                    {/* ✨ MIKA'S CLOUD SYNC (S2) — one shared panel, both platforms ✨ */}
+                    <CloudSyncPanel
+                        execSql={(query, params) => (layla && layla.db ? layla.db.executeSql(query, params) : Promise.reject(new Error('Database bridge unavailable')))}
+                        t={t}
+                    />
 
                     <button className="btn btn-outline" style={{ width: '100%', padding: '12px', marginBottom: '12px', background: 'rgba(255, 51, 51, 0.05)', borderColor: '#FF3333', color: '#FF3333', fontWeight: 'bold', borderRadius: '4px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', letterSpacing: '0.05em' }} onClick={handleWipeAllData}>
                         {t('btn_nuclear_wipe', '[!] NUCLEAR_WIPE_ALL_DATA [!]')}

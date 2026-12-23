@@ -1,0 +1,148 @@
+name: Web Core Sync Gate
+
+# ✨ MIKA'S SYNC TRIPWIRE (CI half) ✨
+# WHY: the v2.7.86 -> v2.7.94 scar — the web drifted 8 releases unnoticed.
+# On every main push that touches the shared core this workflow runs the
+# sha256 drift gate. Clean = silent green. Drift = it applies the sync, runs
+# the web test suite + build, and opens a chore(sync) PR on GachaSwipe-Web.
+# Master merges the PR = deploys gachaswipe.com (that repo's own deploy.yml).
+#
+# Requires repo secret WEB_SYNC_PAT: a fine-grained PAT with
+#   contents: write + pull-requests: write on ProjectMIKA/GachaSwipe-Web ONLY.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/App.jsx'
+      - 'src/index.css'
+      - 'src/lame.all.js'
+      - 'src/components/**'
+      - 'src/context/**'
+      - 'src/data/**'
+      - 'src/db/**'
+      - 'src/modules/**'
+      - 'src/utils/**'
+      - 'tests/**'
+      - 'scripts/sync-web-core.cjs'
+      - 'scripts/sync-web-pipeline.cjs'
+      - 'scripts/check-hook-imports.cjs'
+      - 'scripts/check-deps-order.cjs'
+      - '.github/workflows/web-sync-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-sync-gate
+  cancel-in-progress: true
+
+jobs:
+  drift:
+    name: Shared-core drift check
+    runs-on: ubuntu-latest
+    outputs:
+      pat: ${{ steps.preflight.outputs.pat }}
+      drifted: ${{ steps.gate.outcome == 'failure' }}
+    steps:
+      - name: Preflight — WEB_SYNC_PAT secret
+        id: preflight
+        env:
+          WEB_SYNC_PAT: ${{ secrets.WEB_SYNC_PAT }}
+        run: |
+          if [ -n "$WEB_SYNC_PAT" ]; then
+            echo "pat=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pat=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::WEB_SYNC_PAT is not set — drift gate skipped. Create a fine-grained PAT (contents + pull-requests: write on ProjectMIKA/GachaSwipe-Web only) and add it under Settings > Secrets and variables > Actions."
+          fi
+      - uses: actions/checkout@v4
+        if: steps.preflight.outputs.pat == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.preflight.outputs.pat == 'true'
+        with:
+          node-version: 20
+      - name: Checkout GachaSwipe-Web (the drift target — CI has no sibling repo)
+        if: steps.preflight.outputs.pat == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ProjectMIKA/GachaSwipe-Web
+          token: ${{ secrets.WEB_SYNC_PAT }}
+          path: .web
+      - name: sha256 drift gate
+        id: gate
+        if: steps.preflight.outputs.pat == 'true'
+        continue-on-error: true
+        run: node scripts/sync-web-core.cjs --check --target .web
+
+  open-pr:
+    name: Open chore(sync) PR on GachaSwipe-Web
+    needs: drift
+    if: needs.drift.outputs.pat == 'true' && needs.drift.outputs.drifted == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Checkout the sync target (GachaSwipe-Web)
+        uses: actions/checkout@v4
+        with:
+          repository: ProjectMIKA/GachaSwipe-Web
+          token: ${{ secrets.WEB_SYNC_PAT }}
+          path: .web
+          fetch-depth: 0
+      - name: Install web dependencies
+        working-directory: .web
+        run: npm ci || npm install
+      - name: Apply sync + version bump + web tests/build
+        # --no-remote-check: CI's tokenized origin URL is not the canonical URL;
+        # target identity is still proven by the src/web presence check.
+        run: node scripts/sync-web-pipeline.cjs --apply --verify --no-remote-check --target .web
+      - name: Version + branch metadata
+        id: meta
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "branch=sync/core-${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+      - name: Commit + push sync branch
+        working-directory: .web
+        env:
+          BRANCH: ${{ steps.meta.outputs.branch }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          git config user.name "ProjectMIKA"
+          git config user.email "268793390+ProjectMIKA@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "chore(sync): core sync v${VERSION} (${GITHUB_SHA:0:7})"
+          git push origin "$BRANCH"
+      - name: Open pull request
+        working-directory: .web
+        env:
+          GH_TOKEN: ${{ secrets.WEB_SYNC_PAT }}
+          BRANCH: ${{ steps.meta.outputs.branch }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          {
+            echo "Automated dual-platform sync from ProjectMIKA/GachaSwipe@${{ github.sha }}."
+            echo ""
+            echo "Web tests + build passed in CI before this PR was opened."
+            echo "Merging this PR deploys gachaswipe.com (Vercel runs on main)."
+            echo ""
+            echo "<details><summary>Shared-core files carried (vs origin/main)</summary>"
+            echo ""
+            echo '```'
+            git diff --name-only "origin/main..$BRANCH"
+            echo '```'
+            echo "</details>"
+          } > "$RUNNER_TEMP/pr-body.md"
+          if gh pr list --repo ProjectMIKA/GachaSwipe-Web --head "$BRANCH" --json number --jq 'length' | grep -qv '^0$'; then
+            echo "PR already exists for $BRANCH — leaving it be."
+          else
+            gh pr create --repo ProjectMIKA/GachaSwipe-Web --base main --head "$BRANCH" \
+              --title "chore(sync): core sync v${VERSION} (${GITHUB_SHA:0:7})" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+

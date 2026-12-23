@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { getWebBrandOverride } from '../data/brandOverrides.js';
 
 /**
  * Master English Dictionary Template (enTemplate)
@@ -744,6 +745,15 @@ export const LanguageProvider = ({ children }) => {
     const t = useCallback((key, fallback) => {
         if (activeLanguage === 'custom' && customDictionary && customDictionary[key] !== undefined && customDictionary[key] !== '') {
             return customDictionary[key];
+        }
+        // ✨ MIKA'S WEB BRAND LAYER ✨ (src/data/brandOverrides.js) — the web boot
+        // layer flips the flag; Layla never does, so this is inert on the host app.
+        // Applied after the custom dictionary (user intent wins) and before the
+        // enTemplate default, so a partial custom dictionary still gets
+        // brand-correct copy for its missing keys.
+        const webOverride = getWebBrandOverride('en', key);
+        if (webOverride !== null) {
+            return webOverride;
         }
         if (enTemplate[key] !== undefined) {
             return enTemplate[key];
