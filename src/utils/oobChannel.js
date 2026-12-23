@@ -62,6 +62,7 @@ function getClient() {
 
 // ─── Serialization, cooldowns, timeouts ───────────────────────────────────────
 let chain = Promise.resolve(); // one OOB generation at a time — never stampede a local model
+let oobInflightCount = 0; // ✨ v2.7.96 RAM RELIEF: asks actually inside their serialized run
 const lastRunAt = new Map();
 
 // ✨ v2.7.55 YIELD TO MASTER ✨ — a local host runs ONE model lane, and every OOB ask
@@ -92,6 +93,12 @@ export function releaseOobLaneForMainTurn() {
 }
 function isMainLaneBusy() {
     return Date.now() < mainLaneBusyUntil;
+}
+
+// ✨ v2.7.96 RAM RELIEF ✨ — true when the side-channel is truly idle: no main-turn hold is
+// raised AND no ask is inside its serialized run (inflight counter, not just the chain tail).
+export function isOobLaneIdle() {
+    return oobInflightCount === 0 && !isMainLaneBusy();
 }
 
 const KIND_TIMEOUT_MS = { photoTags: 45000, memoryExtract: 60000, luresPlan: 120000, locationArbiter: 45000, locationReconcile: 60000, schedulePlaces: 90000, matrixMutate: 60000, lucidDream: 6500, shootOptions: 90000, dreamSeeds: 90000, positionDirect: 20000, chaosDirector: 30000, swipeRoast: 22000, chatCommentary: 22000, sceneBuild: 60000, mikaDirect: 25000, fluxConvert: 25000 };
@@ -243,6 +250,7 @@ export async function askOutOfBand(kind, message, options = {}) {
     const attempts = 1 + Math.max(0, options.retries | 0);
 
     const run = async () => {
+        oobInflightCount += 1;
         lastRunAt.set(kind, Date.now());
         emitOobActivity(kind, 'start');
         // ✨ v2.7.55: registered so holdOobLaneForMainTurn() can abort this ask mid-flight
@@ -300,6 +308,7 @@ export async function askOutOfBand(kind, message, options = {}) {
         }
         } finally {
             inFlightYieldControllers.delete(yieldController);
+            oobInflightCount -= 1;
         }
     };
 

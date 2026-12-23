@@ -37,11 +37,14 @@ import { checkDatabaseHealth, repairDatabaseQuick, salvageAndRebuildDatabase, sa
 import { withRetry } from './utils/bootRetry.js';
 import { isBridgeDeadError, describeSaveError } from './utils/dbBridge.js';
 import { recordLlmTelemetry, recordUserCadence, getActiveCadenceConfig, purgeCadenceTelemetry, getModelCadenceProfile, getPrefillEstimate, estimateCacheHit, calculateGroupTurnCadence, getEffectiveNeuralLinkTier, getKnownLocalEngine, getGovernorTier, flushTelemetryStore } from './utils/neuralCadenceEngine.js';
-import { wrapLaylaSdkWithActivityGovernor, configureActivityGovernor, resetActivityGovernor, isLlmStreamFrozen, hasImageGenSinceLastLlmTurn, beginThoughtFreeze, endThoughtFreeze, beginMenuFreeze, endMenuFreeze, beginProfileFreeze, endProfileFreeze, setImagePromptingResolver, setCompletionPresetMiddleware } from './utils/llmActivityGovernor.js';
+import { wrapLaylaSdkWithActivityGovernor, configureActivityGovernor, resetActivityGovernor, isLlmStreamFrozen, hasImageGenSinceLastLlmTurn, beginThoughtFreeze, endThoughtFreeze, beginMenuFreeze, endMenuFreeze, beginProfileFreeze, endProfileFreeze, setImagePromptingResolver, setCompletionPresetMiddleware, isLlmLaneBusy, getMsSinceLastLlmEnd } from './utils/llmActivityGovernor.js';
 import { PresetCtrlUI, registerPresetSdkRef, ensurePresetStoreHydrated, setPresetHookEnabled, createPresetEngineMiddleware } from './modules/PresetCtrl/index.js';
 import { PROMPTING_STYLES, PROMPTING_STYLE_OPTIONS, DEFAULT_CUSTOM_OOB_PROMPT_INSTRUCTIONS, getPromptingStyleForModel, isOobProsePromptingStyle, composeHybridPerchancePrompt } from './utils/fluxPromptConverter.js';
 import { PERCHANCE_MODEL_ID, PERCHANCE_MODEL_OPTION, DEFAULT_PERCHANCE_SLUG, DEFAULT_PERCHANCE_CONFIG, VALID_PERCHANCE_RESOLUTIONS, PERCHANCE_STYLE_PRESETS, getPerchanceStylePreset, PERCHANCE_LISTS_TEMPLATE, PERCHANCE_HTML_TEMPLATE, normalizePerchanceConfig, normalizePerchanceSlug, resolvePerchanceEmbedUrl, resolvePerchancePageUrl, generateRandomRelayChannel, configurePerchanceBridge, subscribePerchanceBridgeStatus, getPerchanceBridgeStatus, setPerchanceMonitorVisible, pingPerchanceBridge, ensurePerchanceIframe, resolveRelayAuthorization } from './utils/perchanceBridge.js';
-import { initOobCapability, askOutOfBand, isOobSupported, OOB_ASKS, OOB_VALIDATORS, subscribeOobActivity, getOobTrace, holdOobLaneForMainTurn, releaseOobLaneForMainTurn } from './utils/oobChannel.js';
+import { initOobCapability, askOutOfBand, isOobSupported, isOobLaneIdle, OOB_ASKS, OOB_VALIDATORS, subscribeOobActivity, getOobTrace, holdOobLaneForMainTurn, releaseOobLaneForMainTurn } from './utils/oobChannel.js';
+import { initDecisionCapability, probeDecisionModel, askDecision, isDecisionAvailable } from './utils/decisionChannel.js'; // ✨ v2.7.95 DECISION-MODEL CHANNEL (alpha host + Decision Models mini-app; fail-closed to OOB) ✨
+import { initRamRelief, attemptRamRelief, configureRamRelief } from './utils/ramRelief.js'; // ✨ v2.7.96 RAM RELIEF (idle unloadModel; never mid-chat) ✨
+import { scanDuplicateMemories, purgeDuplicateMemories } from './utils/memoryHygiene.js'; // ✨ v2.7.97 MEMORY HYGIENE (manual duplicate purge via memories.delete — alpha host) ✨
 import { resolvePairing, detectPositionTrigger, assemblePositionBundle, assemblePinnedBundle, injectPositionIntoTagList, applyPresencePolicy, resolvePositionDirectiveFromContext, classifyPoseWarrant, applyEnvShield, syncPositionPacks, getActivePositions, validatePositionPack, POSITIONS, POSE_DICTIONARY, POSITION_EXPRESSION_DICT } from './utils/positionEngine.js';
 import { HEAT_PROMPT_RULE, normalizeHeatWord, heatInfo, heatMeets, heatContextLine, heatCarryLine, heatSuggestionNote, titleCaseId } from './utils/heatLadder.js';
 import { PHOTO_CONTRACT_OOB, PHOTO_CONTRACT_OOB_GROUP, buildOobPhotoDirective, buildOobGroupPhotoDirective, resolveContractMode } from './utils/replyContract.js';
@@ -600,6 +603,30 @@ const getScheduledPlace = (waifu) => {
     return '';
 };
 
+// ✨ v2.7.95 DECISION CHANNEL PLACE VOCABULARY ✨ — the canonical places the decision model
+// may name for the location arbiter fast path: every routine place block + the current
+// scheduled place, cleaned and deduped through the same gates the app already trusts.
+const collectKnownPlaces = (waifu) => {
+    const out = [];
+    const push = (p) => {
+        const clean = cleanPhysicalLocation(String(p || ''), '');
+        if (!clean) return;
+        if (!MIKA_LOCATION_TAG_RE.test(clean) || MIKA_PLACE_BLOCKLIST_RE.test(clean)) return;
+        if (out.some((x) => isSamePlace(x, clean))) return;
+        out.push(clean);
+    };
+    const places = waifu?.daily_routine?.places;
+    if (places && typeof places === 'object') {
+        ['weekday', 'weekend'].forEach((day) => {
+            const block = places[day];
+            if (!block || typeof block !== 'object') return;
+            Object.values(block).forEach(push);
+        });
+    }
+    push(getScheduledPlace(waifu));
+    return out.slice(0, 12);
+};
+
 // ✨ MIKA'S INTIMATE WARDROBE EXTRACTOR ✨
 const getClosetUndergarments = (waifu) => {
     if (!waifu) return '';
@@ -752,7 +779,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 5.5; // ✨ THE VITAL SIGNS — DB write armor + honest DATA_MANAGEMENT errors + awake boot gate (bump = the update auto-open law)
+const TUTORIAL_VERSION = 5.6; // ✨ THE FAST LANE — SDK 8.0.2 + decision-model channel (Phases 1/2a/2b) + RAM relief + memory hygiene (bump = the update auto-open law)
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -2045,6 +2072,17 @@ function App({ webPlatform = null }) {
                     return;
                 }
                 // resolver declined (pairing/explicit gates) → fall through to the judge
+            }
+            // ✨ v2.7.95 DECISION PRE-GATE ✨ — a confident "not mid-intimate" from the host's
+            // fast decision model skips the 20s XML judge ask entirely (same outcome as its
+            // <pose_intent>none</pose_intent> reply) at zero chat-lane cost. Unsure, low
+            // confidence, or no decision model → the judge ask runs exactly as before.
+            if (stateRef.current?.enableDecisionModels !== false && isDecisionAvailable()) {
+                const pre = await askDecision('positionPregate', { recentExcerpt: combinedContext.slice(-450) });
+                if (pre.ok && pre.data?.intimate === false) {
+                    console.log('[POSITION] ⚡ decision pre-gate: scene reads non-intimate — judge ask skipped');
+                    return;
+                }
             }
             const ask = OOB_ASKS.positionDirect({
                 charName: waifu.name || 'She',
@@ -3954,6 +3992,10 @@ Output strictly inside these XML tags:
     const [enableOobMemory, setEnableOobMemory] = useState(true); // ✨ v2.6.0 OOB SIDE-CHANNEL ENGINE (Tier 2: memory turns) ✨
     const [oobPhotoTags, setOobPhotoTags] = useState(true); // ✨ v2.7.48 OOB PHOTO PRIMARY (Reclassification Doctrine: verdict in-band, tags authored by the side-channel) ✨
     const [enableOobDirector, setEnableOobDirector] = useState(true); // ✨ v2.6.3 OOB VISUAL DIRECTOR (dive synth + slot picker + dream seeds) ✨
+    const [enableDecisionModels, setEnableDecisionModels] = useState(true); // ✨ v2.7.95 DECISION-MODEL ACCELERATOR (inert until the boot probe arms it) ✨
+    const [decisionModelStatus, setDecisionModelStatus] = useState({ state: 'unprobed', available: false, reason: 'unprobed', provider: '', local: false });
+    const [enableRamRelief, setEnableRamRelief] = useState(true); // ✨ v2.7.96 RAM RELIEF (idle model unload; safety-gated by the governor + OOB lane) ✨
+    const [enableNarrativeConsent, setEnableNarrativeConsent] = useState(false); // ✨ v2.7.97 NARRATIVE PHOTO CONSENT (opt-in, default OFF — decision-model second opinion) ✨
     const [enableSessionCompaction, setEnableSessionCompaction] = useState(true); // ✨ v2.7.46 SESSION COMPACTOR (window density: summarize old half + reseed) ✨
     const [chatProfileDetail, setChatProfileDetail] = useState('dynamic'); // ✨ 1-ON-1 PROFILE DETAIL: 'dynamic' | 'condensed' | 'truncated' | 'full' ✨
     const [groupProfileDetail, setGroupProfileDetail] = useState('dynamic'); // ✨ GROUP PROFILE DETAIL: 'dynamic' | 'condensed' | 'truncated' | 'full' ✨
@@ -4434,6 +4476,9 @@ Output strictly inside these XML tags:
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'hidden') {
                 flushActiveChatOnExit();
+                scheduleRamReliefCheck(); // ✨ v2.7.96: hidden app → idle model-unload opportunity (3-min timer, re-checked at fire time)
+            } else {
+                cancelRamReliefCheck(); // back in the app — no unload
             }
         };
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -4871,6 +4916,67 @@ Output strictly inside these XML tags:
         const map = (stateRef.current && stateRef.current.heatMap) || {};
         const key = speaker ? `${chatId}::${speaker}` : String(chatId);
         return (map[key] && map[key].word) || '';
+    };
+    // ✨ v2.7.96 RAM RELIEF TRIGGERS ✨ — unload every loaded model once the app has been idle
+    // out of chat (deck) or hidden for 3 minutes: the decision is made AT FIRE TIME from live
+    // governor + OOB-lane idle signals (unloadModel kills the KV cache — never mid-chat).
+    const ramReliefTimerRef = useRef(null);
+    const cancelRamReliefCheck = () => {
+        if (ramReliefTimerRef.current) { clearTimeout(ramReliefTimerRef.current); ramReliefTimerRef.current = null; }
+    };
+    const scheduleRamReliefCheck = () => {
+        cancelRamReliefCheck();
+        ramReliefTimerRef.current = setTimeout(() => {
+            ramReliefTimerRef.current = null;
+            attemptRamRelief({
+                enabled: stateRef.current?.enableRamRelief !== false,
+                llmBusy: isLlmLaneBusy(),
+                msSinceLastLlmEnd: getMsSinceLastLlmEnd(),
+                oobIdle: isOobLaneIdle(),
+            }).then(r => {
+                if (r.ok) console.log(`[RAM] 🧹 idle models unloaded — memory freed (${r.latencyMs}ms)`);
+            }).catch(() => { });
+        }, 180000);
+    };
+    const prevChatForRamRef = useRef(null);
+    useEffect(() => {
+        const prevChat = prevChatForRamRef.current;
+        prevChatForRamRef.current = activeChatId || null;
+        if (activeChatId) { cancelRamReliefCheck(); return; } // in a chat → never unload
+        if (prevChat) scheduleRamReliefCheck(); // just exited a chat → arm the idle unload
+    }, [activeChatId]);
+    // ✨ v2.7.97 MEMORY HYGIENE — PURGE_DUPLICATE_MEMORIES ✨ — manual, confirm-gated host memory
+    // dedup: dry-scans every roster character's host memories, keeps the OLDEST of each
+    // normalized-text duplicate group, deletes only the rest via layla.memories.delete
+    // (8.0-era alpha hosts — feature-detected; never automatic; never touches uniques).
+    const handlePurgeDuplicateMemories = async () => {
+        const client = layla || stateRef.current?.layla || null;
+        if (!client?.memories || typeof client.memories.list !== 'function' || typeof client.memories.delete !== 'function') {
+            if (typeof showToast === 'function') showToast('Memory purge needs the latest Layla alpha host. 🧹');
+            return;
+        }
+        const rosterIds = [...new Set(Object.values(stateRef.current?.inbox || {}).map(c => c?.waifu?.id).filter(Boolean))];
+        if (rosterIds.length === 0) {
+            if (typeof showToast === 'function') showToast('No roster characters to scan. 🧹');
+            return;
+        }
+        const scan = await scanDuplicateMemories(client, rosterIds, MemoryRouter.normalizeMemoryText.bind(MemoryRouter));
+        if (!scan.ok) {
+            if (typeof showToast === 'function') showToast('Memory scan failed — nothing deleted. 🧹');
+            return;
+        }
+        if (scan.duplicateCount === 0) {
+            if (typeof showToast === 'function') showToast(`Scanned ${scan.scanned} memories — no duplicates found. 🧹`);
+            return;
+        }
+        showConfirm(
+            '🧹 PURGE DUPLICATE MEMORIES',
+            `Found ${scan.duplicateCount} duplicate memories across ${scan.groups.length} group(s) (scanned ${scan.scanned}). The OLDEST of each group is kept; only the duplicates (and their host embeddings) are deleted. Proceed?`,
+            async () => {
+                const res = await purgeDuplicateMemories(client, scan.duplicateIds);
+                if (typeof showToast === 'function') showToast(res.ok ? `Purged ${res.deleted} duplicate memories. 🧹` : 'Purge failed — nothing deleted. 🧹');
+            }
+        );
     };
     const [activeMeowModal, setActiveMeowModal] = useState(null); // ✨ MIKA'S M.E.O.W. DIAGNOSTIC
     const [meowPromptModal, setMeowPromptModal] = useState(null); // ✨ MIKA'S M.E.O.W. PRE-RUN CONFIRMATION MODAL
@@ -5445,7 +5551,7 @@ Output strictly inside these XML tags:
             recentNames, genderPrefs, msgThirst, queue, useLaylaPersona, customUserProfile,
             hasSeenTutorial, seenTutorialVersion, dismissedUpdateVersion, hasCollectedFirstTutorialSpark, collectedTutorialRewards, ssrPityCount, enableAtmosphere, showFullHistory, appLanguage, pauseBetweenSwipes,
             hasSeenLateNightWarning, sparkTokens, sessionHistory, themes, inbox, hasSeenHubAd, hasSeenMeowAd, hasSeenSysCtrlAd, hasSeenCardSyncAd, hasSeenV28Ad, hasSeenPrefixCacheAd, hasSeenPurrAd, hasConfiguredPhoneScrubber, hasConfiguredGenderScrubber, achievements, lastDailyCheckin,
-            chatContextLimit, groupChatContextLimit, enablePrefixCache, enableOobMemory, oobPhotoTags, enableOobDirector, enableSessionCompaction, chatProfileDetail, groupProfileDetail, chatSeedMode, tokenPreset, chatStyleMode, groupChatStyleMode, rpNarrationPerson, actionTextColor, proactiveOffline, proactiveIdle, proactiveFavoritesOnly, enableMeowEngine, enableSelfieAutonomy, enableProactiveSelfies, groupChatFlow, groupChatPause, groupQueuePrefs, neuralLinkMode, mediaChunkSize, autoUpdateLaylaCards, customPresets, activePresetId, slottedCartridges, arcadeModules, enableMp3Compression,
+            chatContextLimit, groupChatContextLimit, enablePrefixCache, enableOobMemory, oobPhotoTags, enableOobDirector, enableDecisionModels, enableRamRelief, enableNarrativeConsent, enableSessionCompaction, chatProfileDetail, groupProfileDetail, chatSeedMode, tokenPreset, chatStyleMode, groupChatStyleMode, rpNarrationPerson, actionTextColor, proactiveOffline, proactiveIdle, proactiveFavoritesOnly, enableMeowEngine, enableSelfieAutonomy, enableProactiveSelfies, groupChatFlow, groupChatPause, groupQueuePrefs, neuralLinkMode, mediaChunkSize, autoUpdateLaylaCards, customPresets, activePresetId, slottedCartridges, arcadeModules, enableMp3Compression,
             imagePrefix, deepPromptPrefs, imagePromptStylePrefs, customOobPromptInstructions, pinnedChatBgs, bannedTags, activeChatId, isBuddyOpen, isDesktopLayout, isBuddyTyping, syncSpeed, buddyInput, hasSeenDevPreset,
             enableImageCensor, useLocalDreamPrefix, cinematicChatBg, enableSystemDirectives, systemDirectives,
             spriteExplicitMode, monsterAestheticMode, bannedLyrics,
@@ -6998,7 +7104,7 @@ Output strictly inside these XML tags:
                     selectedEngine: state.selectedEngine, selectedImageModel: state.selectedImageModel, perchanceConfig: state.perchanceConfig, autoResume: state.autoResume, autoSaveSwipes: state.autoSaveSwipes, selectedChara: state.selectedChara,
                     recentNames: state.recentNames, genderPrefs: state.genderPrefs, msgThirst: state.msgThirst, queue: state.queue, useLaylaPersona: state.useLaylaPersona, customUserProfile: state.customUserProfile,
                     hasSeenTutorial: state.hasSeenTutorial, seenTutorialVersion: state.seenTutorialVersion, dismissedUpdateVersion: state.dismissedUpdateVersion, hasCollectedFirstTutorialSpark: state.hasCollectedFirstTutorialSpark, collectedTutorialRewards: state.collectedTutorialRewards, ssrPityCount: state.ssrPityCount, enableAtmosphere: state.enableAtmosphere, enableMp3Compression: state.enableMp3Compression, cinematicChatBg: state.cinematicChatBg, showFullHistory: state.showFullHistory, appLanguage: state.appLanguage, pauseBetweenSwipes: state.pauseBetweenSwipes,
-                    chatContextLimit: state.chatContextLimit, groupChatContextLimit: state.groupChatContextLimit, enablePrefixCache: state.enablePrefixCache !== undefined ? state.enablePrefixCache : true, enableOobMemory: state.enableOobMemory !== undefined ? state.enableOobMemory : true, oobPhotoTags: state.oobPhotoTags !== undefined ? state.oobPhotoTags : true, enableOobDirector: state.enableOobDirector !== undefined ? state.enableOobDirector : true, enableSessionCompaction: state.enableSessionCompaction !== undefined ? state.enableSessionCompaction : true, chatProfileDetail: state.chatProfileDetail, groupProfileDetail: state.groupProfileDetail, chatSeedMode: state.chatSeedMode, tokenPreset: state.tokenPreset, chatStyleMode: state.chatStyleMode, groupChatStyleMode: state.groupChatStyleMode, rpNarrationPerson: state.rpNarrationPerson || 'first', actionTextColor: state.actionTextColor, proactiveOffline: state.proactiveOffline, proactiveIdle: state.proactiveIdle, proactiveFavoritesOnly: state.proactiveFavoritesOnly, enableMeowEngine: state.enableMeowEngine, enableSelfieAutonomy: state.enableSelfieAutonomy, enableProactiveSelfies: state.enableProactiveSelfies, syncSpeed: state.syncSpeed, hasSeenDevPreset: state.hasSeenDevPreset, groupChatFlow: state.groupChatFlow, groupChatPause: state.groupChatPause, backgroundSpooling: state.backgroundSpooling, groupQueuePrefs: state.groupQueuePrefs, neuralLinkMode: state.neuralLinkMode, recklessSaveMode: state.recklessSaveMode, autoUpdateLaylaCards: state.autoUpdateLaylaCards, customPresets: state.customPresets, activePresetId: state.activePresetId, slottedCartridges: state.slottedCartridges, arcadeModules: state.arcadeModules, positionPacks: state.positionPacks || [], heatMap: state.heatMap || {}, chaosSettings: state.chaosSettings || null, chaosLedger: state.chaosLedger || null, chaosLog: state.chaosLog || [], mikaMsgLog: state.mikaMsgLog || [], activeDare: state.activeDare || null,
+                    chatContextLimit: state.chatContextLimit, groupChatContextLimit: state.groupChatContextLimit, enablePrefixCache: state.enablePrefixCache !== undefined ? state.enablePrefixCache : true, enableOobMemory: state.enableOobMemory !== undefined ? state.enableOobMemory : true, oobPhotoTags: state.oobPhotoTags !== undefined ? state.oobPhotoTags : true, enableOobDirector: state.enableOobDirector !== undefined ? state.enableOobDirector : true, enableDecisionModels: state.enableDecisionModels !== undefined ? state.enableDecisionModels : true, enableRamRelief: state.enableRamRelief !== undefined ? state.enableRamRelief : true, enableNarrativeConsent: state.enableNarrativeConsent === true, enableSessionCompaction: state.enableSessionCompaction !== undefined ? state.enableSessionCompaction : true, chatProfileDetail: state.chatProfileDetail, groupProfileDetail: state.groupProfileDetail, chatSeedMode: state.chatSeedMode, tokenPreset: state.tokenPreset, chatStyleMode: state.chatStyleMode, groupChatStyleMode: state.groupChatStyleMode, rpNarrationPerson: state.rpNarrationPerson || 'first', actionTextColor: state.actionTextColor, proactiveOffline: state.proactiveOffline, proactiveIdle: state.proactiveIdle, proactiveFavoritesOnly: state.proactiveFavoritesOnly, enableMeowEngine: state.enableMeowEngine, enableSelfieAutonomy: state.enableSelfieAutonomy, enableProactiveSelfies: state.enableProactiveSelfies, syncSpeed: state.syncSpeed, hasSeenDevPreset: state.hasSeenDevPreset, groupChatFlow: state.groupChatFlow, groupChatPause: state.groupChatPause, backgroundSpooling: state.backgroundSpooling, groupQueuePrefs: state.groupQueuePrefs, neuralLinkMode: state.neuralLinkMode, recklessSaveMode: state.recklessSaveMode, autoUpdateLaylaCards: state.autoUpdateLaylaCards, customPresets: state.customPresets, activePresetId: state.activePresetId, slottedCartridges: state.slottedCartridges, arcadeModules: state.arcadeModules, positionPacks: state.positionPacks || [], heatMap: state.heatMap || {}, chaosSettings: state.chaosSettings || null, chaosLedger: state.chaosLedger || null, chaosLog: state.chaosLog || [], mikaMsgLog: state.mikaMsgLog || [], activeDare: state.activeDare || null,
                     spriteExplicitMode: state.spriteExplicitMode,
                     monsterAestheticMode: state.monsterAestheticMode,
                     imagePrefix: state.imagePrefix,
@@ -7333,6 +7439,9 @@ Output strictly inside these XML tags:
                 if (data.enableOobMemory !== undefined) setEnableOobMemory(data.enableOobMemory);
                 if (data.oobPhotoTags !== undefined) setOobPhotoTags(data.oobPhotoTags);
                 if (data.enableOobDirector !== undefined) setEnableOobDirector(data.enableOobDirector);
+                if (data.enableDecisionModels !== undefined) setEnableDecisionModels(data.enableDecisionModels);
+                if (data.enableRamRelief !== undefined) setEnableRamRelief(data.enableRamRelief);
+                if (data.enableNarrativeConsent !== undefined) setEnableNarrativeConsent(Boolean(data.enableNarrativeConsent));
                 if (data.enableSessionCompaction !== undefined) setEnableSessionCompaction(data.enableSessionCompaction);
                 if (data.arcadeModules && typeof data.arcadeModules === 'object') {
                     const loadedArcade = { paws: true, lucidDive: true, gachafans: true, isekaiMirror: true, ...data.arcadeModules };
@@ -7821,6 +7930,16 @@ Output strictly inside these XML tags:
                             setLaylaAppVersion(ctx.app_version);
                             // ✨ v2.6.0: arm the OOB side-channel (SDK ≥7.6 method feature-detect)
                             initOobCapability(ctx.app_version, sdk);
+                            // ✨ v2.7.95 DECISION-MODEL CHANNEL ✨ — arm + ONE boot probe (8.0-era alpha
+                            // host + Decision Models mini-app only; anything else = unavailable for the
+                            // whole session. No re-probe timers: installing the mini-app always means
+                            // leaving this WebView, so the next boot re-probes).
+                            initDecisionCapability(sdk);
+                            probeDecisionModel().then(s => setDecisionModelStatus(s)).catch(() => { });
+                            // ✨ v2.7.96 RAM RELIEF ✨ — arm the idle model-unload utility; the capability is
+                            // feature-detected at attempt time (8.0-era alpha hosts expose utils.unloadModel()).
+                            initRamRelief(sdk);
+                            configureRamRelief({ idleDelayMs: 180000 });
                             // ✨ Check for Ace-Step v7.4.0+ support
                             if (isVersionAtLeast(ctx.app_version, '7.4.0')) {
                                 setEnableAceStepFeatures(true);
@@ -8073,7 +8192,7 @@ Output strictly inside these XML tags:
         selectedKnownCharCategories, knownCharCustomCategories, gachaFansHubAd, gachaFansDiscovery,
         hubCheckinStreak, hubFeedPosts, // ✨ MIKA'S HUB DAILY RITUAL AUTOSAVE ✨
         discoveryThemeFilter, chatContextLimit, groupChatContextLimit, chatProfileDetail, groupProfileDetail, chatSeedMode, tokenPreset, chatStyleMode, groupChatStyleMode, rpNarrationPerson, startupScreen, autoQueue, bannedTags, hasConfiguredPhoneScrubber, hasConfiguredGenderScrubber,
-        enablePrefixCache, enableOobMemory, oobPhotoTags, enableOobDirector, enableSessionCompaction, slottedCartridges, arcadeModules,
+        enablePrefixCache, enableOobMemory, oobPhotoTags, enableOobDirector, enableDecisionModels, enableRamRelief, enableNarrativeConsent, enableSessionCompaction, slottedCartridges, arcadeModules,
         discoveryCacheSize, enableTtsStandard, enableTtsGroup, ttsAutoPlay, ttsCacheLimit, silhouetteMode, autoUpdateLaylaCards, customPresets, activePresetId, tapeArchive, useNativeAudioPlayer, dawProfanity, dawTopic, bannedLyrics, hasSeenHubAd, hasSeenMeowAd, hasSeenSysCtrlAd, hasSeenCardSyncAd, hasSeenV28Ad, hasSeenPrefixCacheAd, hasSeenPurrAd // ✨ MIKA'S CLEANUP
     ]);
 
@@ -15035,6 +15154,7 @@ CRITICAL RULES:
                     routineUpdate: fastBrackets.routine.trim(),
                     wardrobeAddition: fastBrackets.wardrobe.trim(),
                     dropVip: fastBrackets.vip.trim(),
+                    heat: '',
                     imageTags: fastBrackets.imageTags.trim()
                 };
             }
@@ -15150,7 +15270,7 @@ CRITICAL RULES:
             clean = clean.replace(/<([a-zA-Z0-9_]+)(?:\s+[a-zA-Z0-9_.:-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))*\s*>[\s\S]*?<\/\1\s*>/gi, '');
 
             // ✨ MIKA'S FIX: ACTUALLY RETURN ALL THE STRINGS SO THEY SAVE! 🤦‍♀️
-            return { clean: clean.trim(), thought: thoughtStr.trim(), memory: memoryStr.trim(), location: locationStr.trim(), routineUpdate: routineUpdateStr.trim(), wardrobeAddition: wardrobeStr.trim(), dropVip: dropVipStr.trim(), imageTags: (typeof bracketImageTags === 'string' ? bracketImageTags : '') };
+            return { clean: clean.trim(), thought: thoughtStr.trim(), memory: memoryStr.trim(), location: locationStr.trim(), routineUpdate: routineUpdateStr.trim(), wardrobeAddition: wardrobeStr.trim(), dropVip: dropVipStr.trim(), heat: heatWordRaw, imageTags: (typeof bracketImageTags === 'string' ? bracketImageTags : '') };
         };
 
         const activeUserName = useLaylaPersona ? (userPersona.name || 'Master') : (customUserProfile.name || 'Master');
@@ -15802,6 +15922,22 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
             const extractedFinal = extractThoughts(finalMatchSnap);
             const finalCleanText = extractedFinal.clean;
 
+            // ✨ v2.7.96 MOOD TICKER (solo heat fill-in) ✨ — the reply carried no <heat> tag
+            // (drift): the host's fast decision model scores the exchange OFF the chat lane
+            // and commits the heat word. A self-reported <heat> always wins; any decision
+            // failure = ABSENT (the last heat / cooling stands).
+            if (!extractedFinal.heat && chatId && stateRef.current?.enableDecisionModels !== false && isDecisionAvailable()) {
+                const _moodExcerpt = String(finalCleanText || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(-450);
+                if (_moodExcerpt) {
+                    askDecision('moodTick', { charName: (waifu && waifu.name) || 'She', recentExcerpt: _moodExcerpt }).then(res => {
+                        if (res.ok && res.data?.heat) {
+                            commitHeatWord(chatId, null, res.data.heat);
+                            console.log(`[DECISION] ⚡ Mood ticker: filled heat "${res.data.heat}" (${res.latencyMs}ms — reply had no <heat>)`);
+                        }
+                    }).catch(() => { });
+                }
+            }
+
             // ✨ RECORD 1-ON-1 LLM TELEMETRY & LIVE TPS (PURE GENERATION SPEED) ✨
             const totalStreamDurationMs = Date.now() - streamStartTime;
             const pureGenDurationMs = firstTokenTime ? (Date.now() - firstTokenTime) : totalStreamDurationMs;
@@ -16028,21 +16164,8 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
             // committed name (never a lazy shorthand); 'unclear'/error → the committed ping
             // simply stands (legacy behavior).
             const fireGeofenceJudge = (judgeChatId, judgeWaifu, judgePing, judgeSchedPlace) => {
-                const judgeAsk = OOB_ASKS.locationReconcile({
-                    charName: judgeWaifu.name,
-                    // v2.7.33: trim the routine prose tail — a long schedule blob is the #1 cause of
-                    // the judge blowing its window on a busy local LLM (the prose is context, not payload).
-                    routineProse: String(getScheduledStatus(judgeWaifu) || '').slice(-600),
-                    schedPlace: judgeSchedPlace,
-                    ping: judgePing,
-                    recentExcerpt: (inboxRef.current?.[judgeChatId]?.messages || []).slice(-6).map(m => `${m.role === 'user' ? activeUserName : (m.speakerName || judgeWaifu.name)}: ${(m.content || '').slice(0, 160)}`).join('\n').slice(-700)
-                });
-                // v2.7.33: 2 retries + 60s window (KIND_TIMEOUT_MS) — one busy-stream timeout no
-                // longer silences geofence judging for the full 8-minute cooldown.
-                askOutOfBand('locationReconcile', judgeAsk.message, { jsonSchema: judgeAsk.jsonSchema, retries: 2 }).then(res => {
-                    if (!res.ok) return;
-                    const v = OOB_VALIDATORS.locationReconcile(res.data);
-                    if (!v) return;
+                const geofenceExcerpt = (inboxRef.current?.[judgeChatId]?.messages || []).slice(-6).map(m => `${m.role === 'user' ? activeUserName : (m.speakerName || judgeWaifu.name)}: ${(m.content || '').slice(0, 160)}`).join('\n').slice(-700);
+                const applyGeofenceVerdict = (v) => {
                     if (v.verdict === 'same') {
                         setInbox(prev => {
                             const next = { ...prev };
@@ -16075,7 +16198,48 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
                         });
                         console.log(`[OOB] Geofence Judge: deviation confirmed — "${judgePing}" canonicalized to "${v.canonical}". 🗺️`);
                     }
-                }).catch(() => { });
+                };
+                const runOobReconcile = () => {
+                    const judgeAsk = OOB_ASKS.locationReconcile({
+                        charName: judgeWaifu.name,
+                        // v2.7.33: trim the routine prose tail — a long schedule blob is the #1 cause of
+                        // the judge blowing its window on a busy local LLM (the prose is context, not payload).
+                        routineProse: String(getScheduledStatus(judgeWaifu) || '').slice(-600),
+                        schedPlace: judgeSchedPlace,
+                        ping: judgePing,
+                        recentExcerpt: geofenceExcerpt
+                    });
+                    // v2.7.33: 2 retries + 60s window (KIND_TIMEOUT_MS) — one busy-stream timeout no
+                    // longer silences geofence judging for the full 8-minute cooldown.
+                    askOutOfBand('locationReconcile', judgeAsk.message, { jsonSchema: judgeAsk.jsonSchema, retries: 2 }).then(res => {
+                        if (!res.ok) return;
+                        const v = OOB_VALIDATORS.locationReconcile(res.data);
+                        if (!v) return;
+                        applyGeofenceVerdict(v);
+                    }).catch(() => { });
+                };
+                // ✨ v2.7.95 DECISION FAST PATH ✨ — a confident 'same' from the host's fast
+                // decision model (off the chat lane, instant) snaps back immediately with the
+                // routine's own place as canonical. 'different' needs an authored canonical name
+                // and 'unclear' is unsure — both fall back to the OOB judge ask below.
+                if (stateRef.current?.enableDecisionModels !== false && isDecisionAvailable()) {
+                    askDecision('locationReconcile', {
+                        routineProse: String(getScheduledStatus(judgeWaifu) || '').slice(-600),
+                        schedPlace: judgeSchedPlace,
+                        ping: judgePing,
+                        canonicalHint: judgeSchedPlace,
+                        recentExcerpt: geofenceExcerpt,
+                    }).then(res => {
+                        if (res.ok && res.data) {
+                            console.log(`[DECISION] ⚡ Geofence reconcile: confident 'same' — snapping back without the OOB judge (${res.latencyMs}ms)`);
+                            applyGeofenceVerdict(res.data);
+                            return;
+                        }
+                        runOobReconcile();
+                    }).catch(() => runOobReconcile());
+                } else {
+                    runOobReconcile();
+                }
             };
 
             // ✨ COMMIT LIVE LOCATION (SUPPRESSED DURING LUCID DIVE) ✨
@@ -16171,16 +16335,9 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
                         // ✨ v2.6.0 OOB LOCATION ARBITER ✨ — tag absent AND prose silent: the
                         // side-channel judges the scene (fail-closed, cooldown-gated). The pure-JS
                         // resolver above stays primary; this only settles the truly ambiguous case.
-                        const arbAsk = OOB_ASKS.locationArbiter({
-                            charName: waifu.name,
-                            recentExcerpt: [...(currentHistory || []), { role: 'assistant', content: extractedFinal.clean || '' }].slice(-6).map(m => `${m.role === 'user' ? activeUserName : waifu.name}: ${(m.content || '').slice(0, 160)}`).join('\n').slice(-900),
-                            scheduleHint: getScheduledPlace(waifu) || ''
-                        });
-                        askOutOfBand('locationArbiter', arbAsk.message, { jsonSchema: arbAsk.jsonSchema }).then(res => {
-                            if (!res.ok) return;
-                            const v = OOB_VALIDATORS.locationArbiter(res.data);
-                            if (!v) return;
-                            const arbLoc = cleanPhysicalLocation(v.location, '');
+                        const arbExcerpt = [...(currentHistory || []), { role: 'assistant', content: extractedFinal.clean || '' }].slice(-6).map(m => `${m.role === 'user' ? activeUserName : waifu.name}: ${(m.content || '').slice(0, 160)}`).join('\n').slice(-900);
+                        const applyArbiterLocation = (rawLoc, source) => {
+                            const arbLoc = cleanPhysicalLocation(rawLoc, '');
                             if (!arbLoc) return;
                             const schedPlace2 = getScheduledPlace(waifu);
                             if (schedPlace2 && isSamePlace(arbLoc, schedPlace2)) return; // on-routine: no ping, no cooldown
@@ -16192,8 +16349,42 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
                                 }
                                 return next;
                             });
-                            console.log(`[M.I.K.A] OOB Arbiter: scene location "${arbLoc}" committed from the side-channel. 🔮`);
-                        }).catch(() => { });
+                            console.log(`[M.I.K.A] Arbiter (${source}): scene location "${arbLoc}" committed. 🔮`);
+                        };
+                        const runOobArbiter = () => {
+                            const arbAsk = OOB_ASKS.locationArbiter({
+                                charName: waifu.name,
+                                recentExcerpt: arbExcerpt,
+                                scheduleHint: getScheduledPlace(waifu) || ''
+                            });
+                            askOutOfBand('locationArbiter', arbAsk.message, { jsonSchema: arbAsk.jsonSchema }).then(res => {
+                                if (!res.ok) return;
+                                const v = OOB_VALIDATORS.locationArbiter(res.data);
+                                if (!v) return;
+                                applyArbiterLocation(v.location, 'oob');
+                            }).catch(() => { });
+                        };
+                        // ✨ v2.7.95 DECISION FAST PATH ✨ — the host's fast decision model picks
+                        // among the character's CANONICAL places (the M.E.O.W. routine vocabulary).
+                        // A confident known-place pick sets the location directly; 'other', low
+                        // confidence, or no decision model → the OOB arbiter ask as always (it can
+                        // author a brand-new place name).
+                        if (stateRef.current?.enableDecisionModels !== false && isDecisionAvailable()) {
+                            const knownPlaces = collectKnownPlaces(waifu);
+                            askDecision('locationArbiter', {
+                                recentExcerpt: arbExcerpt,
+                                places: knownPlaces,
+                                scheduleHint: getScheduledPlace(waifu) || '',
+                            }).then(res => {
+                                if (res.ok && res.data?.location) {
+                                    applyArbiterLocation(res.data.location, 'decision');
+                                    return;
+                                }
+                                runOobArbiter();
+                            }).catch(() => runOobArbiter());
+                        } else {
+                            runOobArbiter();
+                        }
                     }
                 }
             }
@@ -16253,12 +16444,39 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
             const userAskedForPhoto = isPhotoRequestMessage(lastUserMsg, currentHistory);
             const userAskedForVip = /vip|gachafans|set|expansion/i.test(lastUserMsg);
 
+            // ✨ v2.7.97 NARRATIVE PHOTO CONSENT (opt-in, default OFF) ✨ — zero in-band photo
+            // signal (no <send_image> content, no explicit <image_prompt>) → the host's fast
+            // decision model judges whether a photo moment is narratively happening; a confident
+            // YES rides the SAME decideSendsPhoto pipeline as a synthetic verdict, so refusal
+            // detection, selfie-autonomy, VIP guards and every existing gate still own the call.
+            // Bounded await (4s cap): only delays the post-display commit tail, never the reply.
+            const rawSendImageVerdict = finalMatchSnap.match(/<(?:send_image|send-image|send_photo|send-photo|sendimage|image)>\s*([\s\S]*?)\s*<\/(?:send_image|send-image|send_photo|send-photo|sendimage|image)>/i)?.[1] || '';
+            let narrativeConsentVerdict = '';
+            const hasExplicitPromptNow = (extractedFinal.imagePrompt && extractedFinal.imagePrompt.length > 2)
+                || /<(?:image_prompt|image-prompt|photo_prompt|image_tags|image_url)>\s*[\s\S]*?<\/(?:image_prompt|image-prompt|photo_prompt|image_tags|image_url)>/i.test(finalMatchSnap);
+            if (!rawSendImageVerdict.trim() && !hasExplicitPromptNow && stateRef.current?.enableNarrativeConsent === true && stateRef.current?.enableDecisionModels !== false && isDecisionAvailable()) {
+                const _consentExcerpt = [
+                    lastUserMsg ? `User: ${String(lastUserMsg).slice(-220)}` : '',
+                    finalCleanText ? `${(waifu && waifu.name) || 'She'}: ${String(finalCleanText).slice(-220)}` : '',
+                ].filter(Boolean).join('\n');
+                if (_consentExcerpt) {
+                    const consentRes = await askDecision('photoConsent', {
+                        charName: (waifu && waifu.name) || 'She',
+                        userName: activeUserName,
+                        recentExcerpt: _consentExcerpt,
+                    });
+                    if (consentRes.ok && consentRes.data?.warrant === true) {
+                        narrativeConsentVerdict = 'true';
+                        console.log(`[DECISION] ⚡ Narrative photo consent: confident YES (${consentRes.latencyMs}ms) — verdict rides the consent pipeline`);
+                    }
+                }
+            }
             // ✨ v2.7.61 PHOTO CONSENT ENGINE ✨ — the verdict/refusal/confirmation heuristics
             // moved to src/utils/photoConsent.js, shared verbatim with BOTH group paths (the
             // group's fail-open copy that spawned a photo on every asterisk narration is dead).
             const mikaImgPromptPattern = /<(?:image_prompt|image-prompt|photo_prompt|image_tags|image_url)>\s*[\s\S]*?<\/(?:image_prompt|image-prompt|photo_prompt|image_tags|image_url)>/i;
             const soloPhotoVerdict = decideSendsPhoto({
-                sendImageVerdict: finalMatchSnap.match(/<(?:send_image|send-image|send_photo|send-photo|sendimage|image)>\s*([\s\S]*?)\s*<\/(?:send_image|send-image|send_photo|send-photo|sendimage|image)>/i)?.[1] || '',
+                sendImageVerdict: rawSendImageVerdict || narrativeConsentVerdict,
                 messageText: finalMatchSnap,
                 // Explicit tags still count even when the extractor missed them — the sentinel
                 // preserves the old tag-presence OR (a bare <image_prompt></image_prompt> no
@@ -21803,6 +22021,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                     setOobPhotoTags(oobOn);
                     setEnableSessionCompaction(oobOn);
                     setEnableOobDirector(oobOn);
+                    setEnableDecisionModels(oobOn);
                 }
             }
             if (config.enableBeatEngine !== undefined) setEnableBeatEngine(config.enableBeatEngine);
@@ -21810,6 +22029,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
             if (config.oobPhotoTags !== undefined) setOobPhotoTags(config.oobPhotoTags);
             if (config.enableSessionCompaction !== undefined) setEnableSessionCompaction(config.enableSessionCompaction);
             if (config.enableOobDirector !== undefined) setEnableOobDirector(config.enableOobDirector);
+            if (config.enableDecisionModels !== undefined) setEnableDecisionModels(config.enableDecisionModels);
             if (config.arcadeModules && typeof config.arcadeModules === 'object') {
                 updateArcadeModules(config.arcadeModules);
             }
@@ -21862,7 +22082,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                 chatStyleMode, groupChatStyleMode, rpNarrationPerson, bannedTags, enableAtmosphere, cinematicChatBg, autoQueue,
                 silhouetteMode, autoUpdateLaylaCards, backgroundSpooling, groupChatFlow, groupChatPause, groupQueuePrefs,
                 enableTtsStandard, enableTtsGroup, enableBeatEngine, chaosSettings,
-                enableOobMemory, oobPhotoTags, enableSessionCompaction, enableOobDirector,
+                enableOobMemory, oobPhotoTags, enableSessionCompaction, enableOobDirector, enableDecisionModels,
                 slottedCartridges, arcadeModules
             };
             setCustomPresets(prev => ({ ...prev, [name]: config }));
@@ -24936,6 +25156,53 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                             </div>
                                         </div>
 
+                                        {/* ✨ v2.7.97 NARRATIVE PHOTO CONSENT TOGGLE (opt-in, default OFF) ✨ */}
+                                        <div style={{ width: '100%', marginBottom: '8px' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                                                <div>
+                                                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#FFD700', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                        <span>📷 {t('narrative_consent_title', '> NARRATIVE_PHOTO_CONSENT')}</span>
+                                                    </div>
+                                                    <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.5)', marginTop: '2px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace" }}>
+                                                        {t('narrative_consent_desc', "OPT-IN and OFF by default. When a reply carries NO photo signal at all, the host's fast decision model judges whether a photo moment is narratively happening — a confident YES rides the normal consent pipeline (refusals, selfie autonomy and every other gate still apply). Changes photo frequency; needs the latest Layla alpha host + Decision Models mini-app.")}
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    className={`btn ${enableNarrativeConsent ? 'btn-solid' : 'btn-outline'}`}
+                                                    style={{
+                                                        padding: '6px 14px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold',
+                                                        fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+                                                        background: enableNarrativeConsent ? 'rgba(255, 215, 0, 0.2)' : 'transparent',
+                                                        borderColor: enableNarrativeConsent ? '#FFD700' : 'rgba(255,255,255,0.2)',
+                                                        color: enableNarrativeConsent ? '#FFD700' : 'rgba(255,255,255,0.5)',
+                                                        boxShadow: enableNarrativeConsent ? '0 0 10px rgba(255,215,0,0.3)' : 'none'
+                                                    }}
+                                                    onClick={() => setEnableNarrativeConsent(!enableNarrativeConsent)}
+                                                >
+                                                    {enableNarrativeConsent ? 'ENABLED' : 'DISABLED'}
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* ✨ v2.7.97 MEMORY HYGIENE (manual duplicate purge via memories.delete) ✨ */}
+                                        <div style={{ width: '100%', marginBottom: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                                            <div>
+                                                <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#00E5FF', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                    <span>🧹 {t('memory_hygiene_title', '> PURGE_DUPLICATE_MEMORIES')}</span>
+                                                </div>
+                                                <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.5)', marginTop: '2px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace" }}>
+                                                    {t('memory_hygiene_desc', "Scans every roster character's host memories for normalized-text duplicates, keeps the oldest of each group and deletes only the rest. Manual + confirm-gated; needs the latest Layla alpha host.")}
+                                                </div>
+                                            </div>
+                                            <button
+                                                className="btn btn-outline"
+                                                style={{ padding: '6px 14px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", borderColor: 'rgba(0, 229, 255, 0.6)', color: '#00E5FF', background: 'rgba(0, 229, 255, 0.08)', whiteSpace: 'nowrap' }}
+                                                onClick={handlePurgeDuplicateMemories}
+                                            >
+                                                {t('memory_hygiene_btn', '> SCAN_&_PURGE')}
+                                            </button>
+                                        </div>
+
                                         {/* ✨ v2.7.46 SESSION COMPACTOR TOGGLE (window density) ✨ */}
                                         <div style={{ width: '100%', marginBottom: '8px' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
@@ -24988,6 +25255,70 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                                     onClick={() => setEnableOobDirector(!enableOobDirector)}
                                                 >
                                                     {enableOobDirector ? 'ENABLED' : 'DISABLED'}
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* ✨ v2.7.95 DECISION-MODEL ACCELERATOR TOGGLE (alpha host + Decision Models mini-app) ✨ */}
+                                        <div style={{ width: '100%', marginBottom: '8px' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                                                <div>
+                                                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#39FF14', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                        <span>⚡ {t('decision_models_title', '> DECISION_MODELS')}</span>
+                                                    </div>
+                                                    <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.5)', marginTop: '2px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace" }}>
+                                                        {t('decision_models_desc', "The host's fast on-device decision model answers cheap verdicts (intimate scene? same place? where?) in a fraction of a second OFF the chat lane — zero KV-cache cost, no reply contention. Needs the latest Layla alpha host + the Decision Models mini-app; anything else keeps the classic side-channel. Disable to always take the old way.")}
+                                                    </div>
+                                                    <div style={{ fontSize: '9px', color: '#39FF14', marginTop: '3px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", opacity: 0.75 }}>
+                                                        {decisionModelStatus.state === 'armed'
+                                                            ? `DETECTED${decisionModelStatus.provider ? ` · ${decisionModelStatus.provider}` : ''}${decisionModelStatus.local ? ' · ON-DEVICE' : ''}`
+                                                            : decisionModelStatus.reason === 'not_installed' ? 'NO DECISION MODELS MINI-APP'
+                                                            : decisionModelStatus.reason === 'host_unsupported' ? 'HOST UNSUPPORTED (ALPHA ONLY)'
+                                                            : decisionModelStatus.reason === 'sdk_missing' ? 'SDK SURFACE MISSING'
+                                                            : 'NOT PROBED'}
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    className={`btn ${enableDecisionModels ? 'btn-solid' : 'btn-outline'}`}
+                                                    style={{
+                                                        padding: '6px 14px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold',
+                                                        fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+                                                        background: enableDecisionModels ? 'rgba(57, 255, 20, 0.2)' : 'transparent',
+                                                        borderColor: enableDecisionModels ? '#39FF14' : 'rgba(255,255,255,0.2)',
+                                                        color: enableDecisionModels ? '#39FF14' : 'rgba(255,255,255,0.5)',
+                                                        boxShadow: enableDecisionModels ? '0 0 10px rgba(57,255,20,0.3)' : 'none'
+                                                    }}
+                                                    onClick={() => setEnableDecisionModels(!enableDecisionModels)}
+                                                >
+                                                    {enableDecisionModels ? 'ENABLED' : 'DISABLED'}
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* ✨ v2.7.96 RAM RELIEF TOGGLE (idle unloadModel — alpha host) ✨ */}
+                                        <div style={{ width: '100%', marginBottom: '8px' }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                                                <div>
+                                                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#FF9100', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                        <span>🧹 {t('ram_relief_title', '> RAM_RELIEF')}</span>
+                                                    </div>
+                                                    <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.5)', marginTop: '2px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace" }}>
+                                                        {t('ram_relief_desc', 'After 3 idle minutes out of chat (deck) or while the app is hidden, unloads EVERY loaded model (chat, image, video, music) to free RAM so the UI stops dragging. The next request reloads automatically — the tradeoff is a cold re-prefill on your next message, so it never fires mid-chat. Needs the latest Layla alpha host; older hosts silently skip it. Disable to keep models warm forever.')}
+                                                    </div>
+                                                </div>
+                                                <button
+                                                    className={`btn ${enableRamRelief ? 'btn-solid' : 'btn-outline'}`}
+                                                    style={{
+                                                        padding: '6px 14px', borderRadius: '4px', fontSize: '11px', fontWeight: 'bold',
+                                                        fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+                                                        background: enableRamRelief ? 'rgba(255, 145, 0, 0.2)' : 'transparent',
+                                                        borderColor: enableRamRelief ? '#FF9100' : 'rgba(255,255,255,0.2)',
+                                                        color: enableRamRelief ? '#FF9100' : 'rgba(255,255,255,0.5)',
+                                                        boxShadow: enableRamRelief ? '0 0 10px rgba(255,145,0,0.3)' : 'none'
+                                                    }}
+                                                    onClick={() => setEnableRamRelief(!enableRamRelief)}
+                                                >
+                                                    {enableRamRelief ? 'ENABLED' : 'DISABLED'}
                                                 </button>
                                             </div>
                                         </div>

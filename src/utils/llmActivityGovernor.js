@@ -148,6 +148,18 @@ export function isLlmStreamFrozen() {
     return frozen || (typeof document !== 'undefined' && document.body.classList.contains('mika-stream-freeze'));
 }
 
+// ✨ v2.7.96 RAM RELIEF IDLE SIGNALS ✨ — additive observability for the model-unload lifecycle:
+// is any chat/image op actually running right now, and how long since the last one finished.
+// A host runs one model lane: these answers tell ramRelief.js when unloading is safe
+// (never mid-stream — unloading the chat model ends a reply in flight).
+// getMsSinceLastLlmEnd returns 0 when no chat op has completed this session.
+export function isLlmLaneBusy() {
+    return activeOps.size > 0;
+}
+export function getMsSinceLastLlmEnd() {
+    return lastLlmEndAt > 0 ? Date.now() - lastLlmEndAt : 0;
+}
+
 // ✨ v2.5.50: REASONING-PHASE CAMERA FREEZE ✨
 // Reasoning models stream <think> tokens into the chat's thought wall for a long stretch of the
 // reply. On the LOCAL tier the stream freeze already holds the camera for the whole stream, so

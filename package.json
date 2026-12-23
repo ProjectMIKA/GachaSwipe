@@ -2,7 +2,7 @@
   "name": "gachaswipe",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "version": "2.7.94",
+  "version": "2.7.97",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,7 +20,7 @@
     "setup:hooks": "node scripts/setup-hooks.cjs"
   },
   "dependencies": {
-    "@layla-network/sdk": "^7.6.2",
+    "@layla-network/sdk": "^8.0.2",
     "jszip": "^3.10.1",
     "lamejs": "^1.2.1",
     "react": "^18.2.0",
