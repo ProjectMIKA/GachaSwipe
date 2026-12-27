@@ -19,6 +19,7 @@ import { DawTagBuilder } from './components/DawTagBuilder.jsx';
 import { DawLyricBuilder } from './components/DawLyricBuilder.jsx';
 import { DawDspToggles } from './components/DawDspToggles.jsx';
 import { ChimeraEngine } from './components/ChimeraEngine.jsx';
+import { buildAceLmPayload, mergeContinuationTake, unwrapAceAudio, mapQualityTier, captionToTags } from './utils/aceStepWire.js'; // ✨ MIKA'S ACE-STEP WIRE LAYER
 import { DawTabToggles } from './components/DawTabToggles.jsx';
 import { DetailsList, TagPill } from './components/SharedUI.jsx';
 import { WardrobeCategoryAccordion } from './components/WardrobeCategoryAccordion.jsx';
@@ -779,7 +780,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 5.6; // ✨ THE FAST LANE — SDK 8.0.2 + decision-model channel (Phases 1/2a/2b) + RAM relief + memory hygiene (bump = the update auto-open law)
+const TUTORIAL_VERSION = 5.7; // ✨ THE EULER LOCK — pinned sampler (euler always) + verbatim captions + DAW continuation DNA + lyric doctrine (bump = the update auto-open law)
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -911,7 +912,7 @@ function App({ webPlatform = null }) {
         tags: '', structuredTags: { genre: [], instruments: [], vocals: [], vibe: [] }, isStructuredTags: true,
         lyrics: '', structuredLyrics: [], isStructuredLyrics: true, activeLyricDropdown: null,
         bpm: 120, duration: 60, isGenerating: false, isAiBusy: false, progress: 0, status: '', audioUrl: null, applyMastering: true, isSmartLength: true, isSmartBpm: true,
-        isSamplingMode: false, isMultiTakePreview: true, lockedSeed: null, lastSeed: null // ✨ MIKA'S SAMPLER & BLUEPRINT
+        engineQuality: 'balanced', isSamplingMode: false, isMultiTakePreview: true, lockedSeed: null, lastSeed: null // ✨ MIKA'S SAMPLER, BLUEPRINT & ENGINE QUALITY
     });
     const [customDawDurationInput, setCustomDawDurationInput] = useState('');
     const [customDawTagInput, setCustomDawTagInput] = useState('');
@@ -922,6 +923,7 @@ function App({ webPlatform = null }) {
     const [libraryView, setLibraryView] = useState('grid'); // 'cards' | 'grid' | 'list'
     const [activePlayerTape, setActivePlayerTape] = useState(null); // Triggers FullScreen Player!
     const dawAbortRef = useRef(null);
+    const dawModelIdRef = useRef(null); // ✨ MIKA'S ACE-STEP MODEL PIN — same bundle for lm()+synth() (the host never validates cross-pass compatibility)
 
     // Sync mode to window so isolated components (like LoadingCard) know we want beats!
     useEffect(() => { window.mikaSwipeMode = swipeMode; }, [swipeMode]);
@@ -8645,6 +8647,10 @@ Ace-Step Prompting Rules:
 4. SYNTAX (CRITICAL):
    - Use [Brackets] for the section name and a brief musical cue after a colon (e.g., [Verse: acoustic guitar], [Chorus: heavy bass drop]).
    - DO NOT use numbers in the section names (e.g., use [Verse] instead of [Verse 1]).
+   - MULTI-SINGER CASTING (CRITICAL): name singers as [Female 1: ...], [Female 2: ...], [Duet: ...] with the word "female" INSIDE the colon cue (e.g., [Female 1: bright female vocal, airy whisper]) — the engine casts the voice from that bracket cue!
+   - NEVER open the song on a wordless [Intro] — start at [Verse] and put atmosphere into the tags, OR give the intro one real sung/whispered line. An empty instrumental intro is where garbled vocal filler comes from!
+   - If the vocal style is Instrumental, output ONLY the single line [inst] — no other sections, no lyrics.
+   - Match section count to the target length (~30 seconds per sung section).
    - The singer WILL SING anything in parentheses (). ONLY use parentheses for vocal ad-libs, backing vocals, or whispers.
    - NEVER put musical cues in parentheses!
 
@@ -8656,8 +8662,7 @@ OUTPUT FORMAT (Strict XML):
     <vibe_description>1-2 sentences describing the sonic aesthetic.</vibe_description>
     <tags>pop, rock, heavy guitar, upbeat, female vocals, energetic</tags>
     <lyrics>
-[Intro: Atmospheric ambient pads]
-(whispering: let's go)
+[Intro: Atmospheric ambient pads, no vocals]
 [Verse: Heavy driving kick drum]
 (rhythmic phrase 1)
 ... (Continue generating the FULL song following the BLUEPRINT requested above)
@@ -34295,6 +34300,10 @@ CRITICAL INSTRUCTIONS:
 4. SYNTAX RULES (CRITICAL):
    - Use [Brackets] for the section name and a brief musical cue after a colon (e.g., [Verse: acoustic guitar], [Chorus: heavy bass drop]).
    - DO NOT use numbers in the section names (e.g., use [Verse] instead of [Verse 1]).
+   - MULTI-SINGER CASTING (CRITICAL): name singers as [Female 1: ...], [Female 2: ...], [Duet: ...] with the word "female" INSIDE the colon cue (e.g., [Female 1: bright female vocal, airy whisper]) — the engine casts the voice from that bracket cue!
+   - NEVER open the song on a wordless [Intro] — start at [Verse] and put atmosphere into the tags, OR give the intro one real sung/whispered line. An empty instrumental intro is where garbled vocal filler comes from!
+   - If the vocal style is Instrumental, output ONLY the single line [inst] — no other sections, no lyrics.
+   - Match section count to the target length (~30 seconds per sung section).
    - You MAY use [Instrumental Break: ...], [Guitar Solo: ...], or [Drop: ...] where appropriate.
    - The singer WILL SING anything in parentheses (). ONLY use parentheses for vocal ad-libs, backing vocals, or whispers.
    - NEVER put musical cues in parentheses!
@@ -34428,7 +34437,35 @@ CRITICAL RULES:
 
                 const cleanFileName = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]/g, " ");
 
-                const prompt = `You are a professional music producer and audio engineer. A user provided a reference audio track titled "${cleanFileName}" (${trackDuration} seconds).
+                // ✨ MIKA'S REAL AUDIO DNA: acestep.understand() runs the REVERSE pipeline
+                // (VAE encode -> FSQ -> LM) on the actual waveform — caption, bpm and audio_codes
+                // come from the audio itself, not from hallucinating over a filename.
+                let analysisRequest = null;
+                if (layla && typeof layla.acestep?.understand === 'function') {
+                    try {
+                        const analysis = await layla.acestep.understand({ audioBase64: base64Audio });
+                        analysisRequest = analysis?.request || null;
+                    } catch (e) {
+                        console.warn("[M.I.K.A] Audio DNA analysis failed — falling back to LLM guess.", e);
+                    }
+                }
+
+                let title = cleanFileName;
+                let bpm = 120;
+                let desc = 'Audio reference inspired track.';
+                let sGenre = [], sInst = [], sVoc = [], sVibe = [];
+
+                if (analysisRequest && analysisRequest.caption) {
+                    // ✨ REAL DNA PATH: map the understood caption into the tag builder.
+                    const dnaTags = captionToTags(analysisRequest.caption);
+                    title = cleanFileName;
+                    bpm = Number(analysisRequest.bpm) > 0 ? Math.round(Number(analysisRequest.bpm)) : 120;
+                    desc = analysisRequest.caption;
+                    sGenre = dnaTags.slice(0, 1);
+                    sVibe = dnaTags.slice(1);
+                } else if (layla) {
+                    // Legacy path (older hosts / failed DNA): LLM reverse-engineer from filename.
+                    const prompt = `You are a professional music producer and audio engineer. A user provided a reference audio track titled "${cleanFileName}" (${trackDuration} seconds).
 Reverse-engineer its musical style into exact parameters for our ACE-Step Neural DAW:
 1. Genre (Primary & Sub-genre)
 2. Estimated Tempo (BPM between 60 and 200)
@@ -34448,50 +34485,50 @@ Output STRICTLY in XML format:
   <description>A dark analog synthwave track with driving bass and atmospheric reverb.</description>
 </analysis>`;
 
-                if (layla) {
                     const stream = layla.chat.completions.stream({ messages: [{ role: 'system', content: prompt }] });
                     const rawXml = await stream.finalContent();
 
-                    const ext = (tag) => (rawXml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i'))?.[1] || '').trim();
+                    const ext = (tag) => (rawXml.match(new RegExp(`<${tag}>([\s\S]*?)</${tag}>`, 'i'))?.[1] || '').trim();
                     const parseTags = (tag) => ext(tag).split(',').map(t => t.trim()).filter(Boolean);
 
-                    const title = ext('title') || cleanFileName;
-                    const bpm = parseInt(ext('bpm'), 10) || 120;
-                    const desc = ext('description') || 'Audio reference inspired track.';
-                    const sGenre = parseTags('genre');
-                    const sInst = parseTags('instruments');
-                    const sVoc = parseTags('vocals');
-                    const sVibe = parseTags('vibe');
-
-                    const flattenedTags = [...sGenre, ...sInst, ...sVoc, `${bpm} BPM`, ...sVibe].filter(Boolean).join(', ');
-
-                    setDawState(prev => ({
-                        ...prev,
-                        referenceTrack: {
-                            name: cleanFileName,
-                            file: file // ✨ MIKA'S RAM SAVER: Store the raw File reference, NOT the massive Base64 string!
-                        },
-                        referenceStrength: 65, // ✨ Default 65% strength!
-                        concept: {
-                            ...(prev.concept || {}),
-                            name: title,
-                            vibeDescription: desc,
-                            genre: sGenre[0] || 'Reference'
-                        },
-                        bpm: bpm,
-                        duration: trackDuration,
-                        tags: flattenedTags,
-                        originalTags: flattenedTags,
-                        originalBpm: bpm,
-                        structuredTags: {
-                            genre: sGenre,
-                            instruments: sInst,
-                            vocals: sVoc,
-                            vibe: sVibe
-                        }
-                    }));
-                    showToast("Reference analyzed! DAW calibrated to track. 🎛️✨");
+                    title = ext('title') || cleanFileName;
+                    bpm = parseInt(ext('bpm'), 10) || 120;
+                    desc = ext('description') || 'Audio reference inspired track.';
+                    sGenre = parseTags('genre');
+                    sInst = parseTags('instruments');
+                    sVoc = parseTags('vocals');
+                    sVibe = parseTags('vibe');
                 }
+
+                // ✨ BPM no longer baked into the caption string — the structured meta field owns it.
+                const flattenedTags = [...sGenre, ...sInst, ...sVoc, ...sVibe].filter(Boolean).join(', ');
+
+                setDawState(prev => ({
+                    ...prev,
+                    referenceTrack: {
+                        name: cleanFileName,
+                        file: file // ✨ MIKA'S RAM SAVER: Store the raw File reference, NOT the massive Base64 string!
+                    },
+                    referenceStrength: 65, // ✨ Default 65% strength!
+                    concept: {
+                        ...(prev.concept || {}),
+                        name: title,
+                        vibeDescription: desc,
+                        genre: sGenre[0] || 'Reference'
+                    },
+                    bpm: bpm,
+                    duration: trackDuration,
+                    tags: flattenedTags,
+                    originalTags: flattenedTags,
+                    originalBpm: bpm,
+                    structuredTags: {
+                        genre: sGenre,
+                        instruments: sInst,
+                        vocals: sVoc,
+                        vibe: sVibe
+                    }
+                }));
+                showToast("Reference analyzed! DAW calibrated to track. 🎛️✨");
             } catch (err) {
                 console.error("Audio ingestion failed", err);
                 showToast("Failed to analyze audio reference! 🚫");
@@ -34772,7 +34809,24 @@ Output STRICTLY in XML format:
                 const controller = new AbortController();
                 dawAbortRef.current = controller;
 
+                // ✨ MIKA'S MODEL PIN: same bundle for lm() + synth() — the host never validates cross-pass compatibility!
+                let modelId = dawModelIdRef.current;
+                if (!modelId && typeof layla.acestep.getModels === 'function') {
+                    try {
+                        const ready = (await layla.acestep.getModels() || []).find(m => m?.ready_for_use);
+                        if (ready?.modelId) {
+                            modelId = ready.modelId;
+                            dawModelIdRef.current = modelId;
+                        }
+                    } catch (e) {
+                        console.warn('[M.I.K.A] Model pin probe failed — riding host default bundle.', e);
+                    }
+                }
+
                 // ✨ MIKA'S SMART BPM & LENGTH CALCULATOR ✨
+                // (original caption semantics RESTORED — the curated tag string is sacred,
+                // it's what nailed vocal casting; BPM rides both the caption tag and the
+                // structured field, which agree unless smart-BPM lets the LM decide)
                 let finalTags = dawState.tags;
                 if (dawState.isSmartBpm) {
                     finalTags = finalTags.split(',').map(t => t.trim()).filter(t => !t.toLowerCase().includes('bpm')).join(', ');
@@ -34854,16 +34908,34 @@ Output STRICTLY in XML format:
                     console.log(`[M.I.K.A] Injecting Melody Conditioning payload at ${finalStrength}% strength!`);
                 }
 
-                // ✨ MIKA'S AUDIO CONTINUATION INJECTOR ✨
+                // ✨ MIKA'S AUDIO CONTINUATION INJECTOR (understand→audio_codes DNA weld) ✨
+                // The old smuggled `continuationAudio` field was never part of the AceStepRequest
+                // wire protocol — the host ignored it, so every timeline chunk rendered as an
+                // independent same-caption generation (the audible seams). The documented route is
+                // the REVERSE pipeline: understand() the previous block, then weld its audio_codes
+                // (its musical skeleton) onto the new takes. Fail-open: no DNA → fresh render.
                 const activeChunks = dawState.timelineChunks || [];
                 const isExtending = (dawState.dawMode === 'timeline' || dawState.isTimelineMode) && activeChunks.length > 0;
+                let continuationRequest = null;
 
                 if (isExtending) {
-                    // Extract the last 10 seconds of the previous chunk to guide the model!
                     const lastChunk = activeChunks[activeChunks.length - 1];
-                    const tailAudio = await applyChunkEdits(lastChunk.rawAudioBase64, Math.max(0, lastChunk.durationSec - 10), lastChunk.durationSec, 0, 0);
-                    audioConfig.continuationAudio = tailAudio;
-                    console.log("[M.I.K.A] Injecting Audio Continuation payload from previous block!");
+                    if (typeof layla.acestep.understand === 'function' && lastChunk?.rawAudioBase64 && lastChunk.rawAudioBase64.length > 100) {
+                        try {
+                            const analysis = await layla.acestep.understand(
+                                { audioBase64: lastChunk.rawAudioBase64 },
+                                { signal: controller.signal, ...(modelId ? { modelId } : {}) }
+                            );
+                            if (analysis?.request?.audio_codes) continuationRequest = analysis.request;
+                        } catch (e) {
+                            console.warn('[M.I.K.A] Audio DNA extraction failed — next block renders fresh.', e);
+                        }
+                    }
+                    if (continuationRequest) {
+                        console.log('[M.I.K.A] Continuation DNA extracted — welding audio_codes onto new takes!');
+                    } else {
+                        console.log('[M.I.K.A] Continuation DNA unavailable — rendering fresh block!');
+                    }
                 } else if (dawState.isTimelineMode || dawState.dawMode === 'timeline') {
                     console.log("[M.I.K.A] Timeline Mode ON, but 0 blocks exist! Letting Continuous Model hallucinate from scratch! 😈");
                 }
@@ -34893,26 +34965,38 @@ Output STRICTLY in XML format:
                     }
                 }
 
-                const lmPayload = {
-                    caption: finalTags,
+                // ✨ MIKA'S CANONICAL LM PAYLOAD (wire layer: conflict-scrubbed caption, structured
+                // bpm/keyscale meta, DiT quality tier, CoT captioning, negative-prompted conflicts)
+                const lmPayload = buildAceLmPayload({
+                    caption: finalTags, // ✨ original curated tags — VERBATIM (detect-only conflict scan in the wire layer)
                     lyrics: finalLyrics,
                     duration: finalDuration,
-                    lm_batch_size: 1,
                     seed: currentSeed,
-                    output_format: enableMp3Compression ? 'mp3' : 'wav16',
-                    ...(activeRefData ? { audio_ref: activeRefData, conditioning_strength: audioConfig.conditioning_strength } : {}),
-                    ...(isExtending && audioConfig.continuationAudio ? { continuationAudio: audioConfig.continuationAudio } : {})
-                };
+                    outputFormat: enableMp3Compression ? 'mp3' : 'wav16',
+                    qualityTier: dawState.engineQuality,
+                    meta: { bpm: dawState.isSmartBpm ? null : dawState.bpm },
+                    multiTake: dawState.isMultiTakePreview,
+                    ...(activeRefData ? { reference: { audio_ref: activeRefData, conditioning_strength: audioConfig.conditioning_strength } } : {})
+                });
 
                 let rawResult = await layla.acestep.lm(
                     lmPayload,
                     {
-                        signal: controller.signal
+                        signal: controller.signal,
+                        ...(modelId ? { modelId } : {}),
+                        onProgress: (prog) => {
+                            if (prog && prog.status) setDawState(p => ({ ...p, status: prog.status }));
+                        }
                     }
                 );
 
+                // ✨ MIKA: weld the continuation DNA onto EVERY take before approval/render!
+                const enrichedTakes = (Array.isArray(rawResult) ? rawResult : [rawResult])
+                    .map(take => continuationRequest ? mergeContinuationTake(continuationRequest, take) : take)
+                    .filter(Boolean);
+
                 if (dawState.isMultiTakePreview) {
-                    const firstTake = Array.isArray(rawResult) ? rawResult[0] : rawResult;
+                    const firstTake = enrichedTakes[0];
                     if (!firstTake) throw new Error("The AI failed to generate a valid blueprint. Please try again.");
 
                     setDawState(p => ({
@@ -34920,10 +35004,11 @@ Output STRICTLY in XML format:
                         isGenerating: false,
                         status: 'Awaiting take approval...',
                         activeTakeCartridge: firstTake,
+                        pendingDawTakes: enrichedTakes, // ✨ full take reel for the approval deck
                         pendingDawContext: { currentIsSamplingMode, finalDuration }
                     }));
                 } else {
-                    const firstTake = Array.isArray(rawResult) ? rawResult[0] : rawResult;
+                    const firstTake = enrichedTakes[0];
                     if (!firstTake) throw new Error("The AI failed to generate a valid synthesis payload. Please try again.");
                     handleSynthesizeTake(firstTake, currentIsSamplingMode, finalDuration);
                 }
@@ -34942,6 +35027,7 @@ Output STRICTLY in XML format:
                 // Ensure the take specifies output_format so host compresses natively if requested
                 const synthPayload = {
                     ...selectedTake,
+                    ...mapQualityTier(dawState.engineQuality), // ✨ pinned sampler: euler + tier steps (never trust bundle defaults)
                     output_format: enableMp3Compression ? 'mp3' : (selectedTake?.output_format || 'wav16')
                 };
 
@@ -34952,6 +35038,7 @@ Output STRICTLY in XML format:
                         useFlashAttn: true,
                         vaeTileSize: 128, // ✨ MIKA: Latent tiling cuts peak VRAM/RAM during VAE decode to stop OOM crashes!
                         signal: controller.signal,
+                        ...(dawModelIdRef.current ? { modelId: dawModelIdRef.current } : {}),
                         onProgress: (prog) => {
                             if (!prog) return;
                             if (prog.total <= 1) {
@@ -34965,15 +35052,28 @@ Output STRICTLY in XML format:
                 );
 
                 // ✨ MIKA: layla.acestep.synth resolves with AceStepSynthResult ({ audio_data_base64, seed, sample_rate, ... }), not a bare string!
-                const rawAudioB64 = typeof rawResult === 'string' 
-                    ? rawResult 
-                    : (rawResult?.audio_data_base64 || rawResult?.data?.audio_data_base64 || '');
-
-                if (!rawAudioB64 || rawAudioB64.length < 100) {
+                // ✨ MIKA: layla.acestep.synth resolves with AceStepSynthResult ({ audio_data_base64, seed, sample_rate, ... }), not a bare string!
+                const cleanB64 = unwrapAceAudio(rawResult); // fail-closed: null = ABSENT = abort the take
+                if (!cleanB64) {
                     throw new Error("Synth completed but returned no valid audio data.");
                 }
 
-                let cleanB64 = rawAudioB64.includes(',') ? rawAudioB64.split(',')[1] : rawAudioB64;
+                // ✨ MIKA'S SAMPLER PIN VERIFICATION: synth echoes the request AS RENDERED —
+                // prove the euler/steps pin survived the host instead of guessing.
+                const renderedReq = rawResult?.request || null;
+                if (renderedReq) {
+                    const pinOk = renderedReq.solver === 'euler' &&
+                        (synthPayload.inference_steps === undefined || Number(renderedReq.inference_steps) === Number(synthPayload.inference_steps));
+                    console.log(`[M.I.K.A] > SAMPLER_PIN_${pinOk ? 'VERIFIED' : 'IGNORED'} (solver=${renderedReq.solver ?? 'unset'}, steps=${renderedReq.inference_steps ?? 'auto'}, guidance=${renderedReq.guidance_scale ?? 'bundle-default'})`);
+                } else {
+                    console.log('[M.I.K.A] > SAMPLER_PIN_UNVERIFIABLE (no request echo in result)');
+                }
+
+                // ✨ MIKA'S DURATION RECONCILIATION: the wire reports what ACTUALLY rendered —
+                // never trust the requested length (timeline tails and trims depend on the real one).
+                const actualDuration = Number(rawResult?.duration_seconds) > 0
+                    ? Math.round(Number(rawResult.duration_seconds) * 10) / 10
+                    : finalDuration;
                 let processedB64 = cleanB64;
 
                 // ✨ MIKA'S MASTERING INJECTION ✨
@@ -35005,9 +35105,9 @@ Output STRICTLY in XML format:
                             id: 'chunk_' + Date.now(),
                             rawAudioBase64: processedB64,
                             processedAudioUrl: `data:audio/${fileExt};base64,${processedB64}`,
-                            durationSec: finalDuration,
+                            durationSec: actualDuration,
                             trimStart: 0,
-                            trimEnd: finalDuration,
+                            trimEnd: actualDuration,
                             fadeIn: 0,
                             fadeOut: 0
                         };
@@ -35026,7 +35126,7 @@ Output STRICTLY in XML format:
                             name: currentIsSamplingMode ? `${p.concept?.name || 'Master Track'} [Sample]` : (p.concept?.name || 'Master Track'), 
                             genre: p.concept?.genre || 'Unknown', 
                             audioUrl: savedFilename, 
-                            duration: finalDuration, 
+                            duration: actualDuration, 
                             bpm: `${p.bpm} BPM`, 
                             timestamp: Date.now(), 
                             themeColor: p.concept?.themeColor || '#B533FF', 
@@ -35081,7 +35181,7 @@ Output STRICTLY in XML format:
                                 showConfirm("Start Fresh?", "Are you sure you want to wipe this canvas and start a new track? 🐾", () => {
                                     if (dawAbortRef.current) dawAbortRef.current.abort();
                                     const blankConcept = { id: 'custom_track_' + Date.now(), name: 'Untitled Track', genre: 'custom', vibeDescription: 'A custom studio session.', themeColor: '#00E5FF', rarity: 'STUDIO SESSION', bpm: 120, isSSR: false, isMusicConcept: true };
-                                    setDawState({ phase: 'active', concept: blankConcept, tags: '', originalTags: '', originalBpm: 120, structuredTags: { genre: [], instruments: [], vocals: [], vibe: [] }, isStructuredTags: true, lyrics: '', structuredLyrics: [], isStructuredLyrics: true, activeLyricDropdown: null, bpm: 120, duration: 60, isGenerating: false, progress: 0, status: '', audioUrl: null, expandedTagCat: null, expandedLyricId: null, isAiBusy: false, applyMastering: true, engineTab: 'studio' });
+                                    setDawState({ phase: 'active', concept: blankConcept, tags: '', originalTags: '', originalBpm: 120, structuredTags: { genre: [], instruments: [], vocals: [], vibe: [] }, isStructuredTags: true, lyrics: '', structuredLyrics: [], isStructuredLyrics: true, activeLyricDropdown: null, bpm: 120, duration: 60, isGenerating: false, progress: 0, status: '', audioUrl: null, expandedTagCat: null, expandedLyricId: null, isAiBusy: false, applyMastering: true, engineQuality: 'balanced', engineTab: 'studio' });
                                 });
                             }}>{t('btn_new_bracket', '[NEW]')}</button>
                             <button className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '11px', borderRadius: '4px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", letterSpacing: '0.05em', borderColor: 'rgba(255, 51, 51, 0.4)', color: '#FF3333', transition: 'all 0.2s', background: 'rgba(255, 51, 51, 0.05)' }} onClick={() => {
