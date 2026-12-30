@@ -5,6 +5,7 @@ import { SwipeCard } from './components/SwipeCard.jsx';
 import { CreditsBadge, CreditsModal } from './components/CreditsModal.jsx'; // ✨ MIKA'S CREDITS REGISTRY (v2.7.88) ✨
 import { MikaBadge, ProjectMikaModal, PURR_ENGINE_URL } from './components/ProjectMikaModal.jsx'; // ✨ MIKA'S PROJECT M.I.K.A. CHROME (v2.7.92) ✨
 import { CloudSyncPanel } from './components/CloudSyncPanel.jsx'; // ✨ MIKA'S CLOUD SYNC (S2 — Google Drive lane) ✨
+import { SoulSyncBridgePanel } from './components/SoulSyncBridgePanel.jsx'; // ✨ v2.8.0 SOULSYNC v2 + SMART QR / COMPUTE OFFLOAD ✨
 import { PawIcon } from './components/Icons.jsx'; // ✨ brand glyph for the PURR launch ad hero ✨
 import { LoadingCard } from './components/LoadingCard.jsx';
 import { ProfileMemoryArchive } from './components/ProfileMemoryArchive.jsx';
@@ -71,6 +72,7 @@ import { armPhotoViewerFreeze, releasePhotoViewerFreeze, computeDragPan, stepAmb
 import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { DesktopShell } from './components/DesktopShell.jsx';
 import { DatingProfileHUD } from './components/DatingProfileHUD.jsx';
+import { SoulGemModal } from './modules/SoulGem/index.js';
 
 // ------------------------------------------------------------
 // ✨ MIKA'S PULSE_SEARCH DESIRE ENGINE (module constants) ✨
@@ -780,7 +782,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 5.7; // ✨ THE EULER LOCK — pinned sampler (euler always) + verbatim captions + DAW continuation DNA + lyric doctrine (bump = the update auto-open law)
+const TUTORIAL_VERSION = 5.8; // ✨ v2.8.0 SOUL GEM & FOUR-APP SYNC LOCK — Soul Gem Constellation, full memories, SoulSync v2, Smart QR/Bridge, Perchance hybrid fix (bump = update auto-open law)
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -889,6 +891,7 @@ function App({ webPlatform = null }) {
     ));
     const [rightHudTab, setRightHudTab] = useState('profile'); // 'profile' | 'api'
     const [profileInspectChatId, setProfileInspectChatId] = useState(null);
+    const [soulGemTargetId, setSoulGemTargetId] = useState(null);
 
     // ✨ MIKA'S POLYMORPHIC DECK STATE ✨
     const [swipeMode, setSwipeMode] = useState('dating'); // 'dating' | 'music'
@@ -21274,6 +21277,29 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
 
                                 {/* ✨ MIKA'S NEURAL ARCHIVE INJECTION ✨ */}
                                 <ProfileMemoryArchive waifuId={previewWaifu.id} isFriend={!!inbox[previewWaifu.id] && inbox[previewWaifu.id].status === 'friend'} />
+                                {inbox[previewWaifu.id] && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSoulGemTargetId(previewWaifu.id)}
+                                        style={{
+                                            width: '100%',
+                                            marginTop: 10,
+                                            padding: '9px 12px',
+                                            background: 'rgba(0,255,65,0.12)',
+                                            border: '1px solid #00FF41',
+                                            borderRadius: 8,
+                                            color: '#00FF41',
+                                            fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+                                            fontSize: 10.5,
+                                            fontWeight: 900,
+                                            letterSpacing: '0.08em',
+                                            cursor: 'pointer',
+                                            boxShadow: '0 0 12px rgba(0,255,65,0.2)',
+                                        }}
+                                    >
+                                        💎 OPEN SOUL GEM CONSTELLATION
+                                    </button>
+                                )}
 
                                 {/* ✨ MIKA'S P.U.R.R. OVERRIDE ✨ */}
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', marginTop: '16px', position: 'relative', zIndex: isTtsMenuOpen ? 50 : 1 }}>
@@ -27673,6 +27699,13 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                         t={t}
                     />
 
+                    {/* ✨ v2.8.0 SOULSYNC v2 + SMART QR / COMPUTE OFFLOAD — 4-app shared lane ✨ */}
+                    <SoulSyncBridgePanel
+                        inbox={inbox}
+                        setInbox={setInbox}
+                        t={t}
+                    />
+
                     <button className="btn btn-outline" style={{ width: '100%', padding: '12px', marginBottom: '12px', background: 'rgba(255, 51, 51, 0.05)', borderColor: '#FF3333', color: '#FF3333', fontWeight: 'bold', borderRadius: '4px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', letterSpacing: '0.05em' }} onClick={handleWipeAllData}>
                         {t('btn_nuclear_wipe', '[!] NUCLEAR_WIPE_ALL_DATA [!]')}
                     </button>
@@ -30128,6 +30161,29 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
 
                                             {/* ✨ MIKA'S NEURAL ARCHIVE INJECTION ✨ */}
                                             <ProfileMemoryArchive waifuId={profileWaifu.id} isFriend={inbox[activeChatId]?.isGroup || inbox[activeChatId]?.status === 'friend'} />
+                                            {inbox[profileWaifu.id] && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSoulGemTargetId(profileWaifu.id)}
+                                                    style={{
+                                                        width: '100%',
+                                                        marginTop: 10,
+                                                        padding: '9px 12px',
+                                                        background: 'rgba(0,255,65,0.12)',
+                                                        border: '1px solid #00FF41',
+                                                        borderRadius: 8,
+                                                        color: '#00FF41',
+                                                        fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
+                                                        fontSize: 10.5,
+                                                        fontWeight: 900,
+                                                        letterSpacing: '0.08em',
+                                                        cursor: 'pointer',
+                                                        boxShadow: '0 0 12px rgba(0,255,65,0.2)',
+                                                    }}
+                                                >
+                                                    💎 OPEN SOUL GEM CONSTELLATION
+                                                </button>
+                                            )}
 
                                             {/* ✨ MIKA'S P.U.R.R. OVERRIDE ✨ */}
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', marginTop: '16px', position: 'relative', zIndex: isTtsMenuOpen ? 50 : 1 }}>
@@ -36949,6 +37005,7 @@ Output STRICTLY in XML format:
                 activeChatId={activeChatId}
                 inspectedChatId={profileInspectChatId}
                 onInspectChat={(cid) => setProfileInspectChatId(cid)}
+                onOpenSoulGem={(cid) => setSoulGemTargetId(cid)}
                 inbox={inbox}
                 preferences={preferences}
                 swipes={swipes}
@@ -39564,6 +39621,71 @@ Output STRICTLY in XML format:
                 evidence on tap, closes ONLY by user choice (X / backdrop / Escape). */}
             {oobTraceModal && (
                 <OobTraceModal trace={oobTraceModal.trace} onClose={() => setOobTraceModal(null)} t={t} />
+            )}
+
+            {soulGemTargetId && inbox[soulGemTargetId]?.waifu && (
+                <SoulGemModal
+                    waifu={inbox[soulGemTargetId].waifu}
+                    chat={inbox[soulGemTargetId]}
+                    memories={inbox[soulGemTargetId]?.memories || []}
+                    journal={inbox[soulGemTargetId]?.journal || []}
+                    lorebook={inbox[soulGemTargetId]?.lorebook || []}
+                    syncScore={inbox[soulGemTargetId]?.sync || 0}
+                    sparkTokens={sparkTokens}
+                    onAddMemory={(fact) => {
+                        const entry = { id: `mem_${Date.now().toString(36)}`, fact, text: fact, pinned: false, ts: Date.now() };
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, memories: [entry, ...(Array.isArray(cur.memories) ? cur.memories : [])] } };
+                        });
+                    }}
+                    onTogglePinMemory={(memId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, memories: (cur.memories || []).map((m) => (m?.id === memId ? { ...m, pinned: !m.pinned } : m)) } };
+                        });
+                    }}
+                    onDeleteMemory={(memId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, memories: (cur.memories || []).filter((m) => m?.id !== memId) } };
+                        });
+                    }}
+                    onAddJournal={(content) => {
+                        const entry = { id: `jrn_${Date.now().toString(36)}`, content, text: content, ts: Date.now() };
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, journal: [entry, ...(Array.isArray(cur.journal) ? cur.journal : [])] } };
+                        });
+                    }}
+                    onDeleteJournal={(jId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, journal: (cur.journal || []).filter((j) => j?.id !== jId) } };
+                        });
+                    }}
+                    onAddLore={({ keys, content }) => {
+                        const entry = { id: `lore_${Date.now().toString(36)}`, keys, content, enabled: true, ts: Date.now() };
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, lorebook: [entry, ...(Array.isArray(cur.lorebook) ? cur.lorebook : [])] } };
+                        });
+                    }}
+                    onDeleteLore={(lId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, lorebook: (cur.lorebook || []).filter((l) => l?.id !== lId) } };
+                        });
+                    }}
+                    onClose={() => setSoulGemTargetId(null)}
+                />
             )}
 
             {dialog && (

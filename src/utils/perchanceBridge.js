@@ -251,11 +251,20 @@ export function resolveRelayAuthorization(config = {}, sessionDecision = null) {
  * Sanitizes square brackets and curly braces from prompts before sending to Perchance.
  * Perchance's compiler evaluates [...] and {...} as list Lookups or generator syntax.
  */
-export function sanitizePerchancePrompt(str) {
+export function sanitizePerchancePrompt(str, { preserveParagraphs = false } = {}) {
     if (!str || typeof str !== 'string') return '';
-    return str
+    const base = str
         .replace(/[[{]/g, '(')
-        .replace(/[\]}]/g, ')')
+        .replace(/[\]}]/g, ')');
+    if (preserveParagraphs) {
+        return base
+            .replace(/\r\n/g, '\n')
+            .split(/\n{2,}/)
+            .map((p) => p.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .join('\n\n');
+    }
+    return base
         .replace(/[\r\n\t]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -264,22 +273,36 @@ export function sanitizePerchancePrompt(str) {
 /**
  * Combines the raw GachaSwipe prompt with the selected Perchance style preset
  * and merges preset negative tags with user negative tags.
+ * Preserves Hybrid Perchance (prose \n\n unweighted Danbooru tags) cleanly.
  */
 export function buildPerchanceStyledPrompt(rawPrompt, cfg = DEFAULT_PERCHANCE_CONFIG) {
-    const cleanRaw = sanitizePerchancePrompt(String(rawPrompt || ''));
+    const rawStr = String(rawPrompt || '');
+    const isHybrid = /\n\s*\n/.test(rawStr);
+    const cleanRaw = sanitizePerchancePrompt(rawStr, { preserveParagraphs: isHybrid });
     const safeCfg = normalizePerchanceConfig(cfg);
     const preset = getPerchanceStylePreset(safeCfg.stylePreset);
 
-    let styledPrompt = preset.promptTemplate
-        ? preset.promptTemplate.replace('{{prompt}}', cleanRaw)
-        : cleanRaw;
-
-    const customSuffix = String(safeCfg.artStyleSuffix || '').trim();
-    if (customSuffix) {
+    let styledPrompt;
+    if (isHybrid) {
+        const [prose, tags] = cleanRaw.split(/\n{2,}/, 2);
+        const customSuffix = String(safeCfg.artStyleSuffix || '').trim();
         const isDefaultSuffix = customSuffix.toLowerCase() === DEFAULT_PERCHANCE_CONFIG.artStyleSuffix.toLowerCase();
-        if (preset.id === 'raw_custom' || !isDefaultSuffix) {
-            if (!styledPrompt.toLowerCase().includes(customSuffix.toLowerCase())) {
-                styledPrompt = styledPrompt ? `${styledPrompt}, ${customSuffix}` : customSuffix;
+        const tail = (customSuffix && !isDefaultSuffix && !tags.toLowerCase().includes(customSuffix.toLowerCase()))
+            ? `${tags}, ${customSuffix}`
+            : tags;
+        styledPrompt = tail ? `${prose}\n\n${tail}` : prose;
+    } else {
+        styledPrompt = preset.promptTemplate
+            ? preset.promptTemplate.replace('{{prompt}}', cleanRaw)
+            : cleanRaw;
+
+        const customSuffix = String(safeCfg.artStyleSuffix || '').trim();
+        if (customSuffix) {
+            const isDefaultSuffix = customSuffix.toLowerCase() === DEFAULT_PERCHANCE_CONFIG.artStyleSuffix.toLowerCase();
+            if (preset.id === 'raw_custom' || !isDefaultSuffix) {
+                if (!styledPrompt.toLowerCase().includes(customSuffix.toLowerCase())) {
+                    styledPrompt = styledPrompt ? `${styledPrompt}, ${customSuffix}` : customSuffix;
+                }
             }
         }
     }
