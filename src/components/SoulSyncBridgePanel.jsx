@@ -34,6 +34,7 @@ import {
     buildSmartPairingUri,
     parseSmartPairingUri,
     upsertBridgeConnection,
+    renameBridgeConnection,
     removeBridgeConnection,
     reorderBridgeRoute,
     resolveComputeRoute,
@@ -414,6 +415,8 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
     const [qrTargetId, setQrTargetId] = useState('__hub__');
     const [showAddForm, setShowAddForm] = useState(false);
     const [editingId, setEditingId] = useState('');
+    const [renamingId, setRenamingId] = useState('');
+    const [renameDraft, setRenameDraft] = useState('');
     const [connectingId, setConnectingId] = useState('');
     const [probeResults, setProbeResults] = useState({});
     const [draftConn, setDraftConn] = useState({
@@ -562,58 +565,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         }
     }, [cfg.syncCode, cfg.deviceId, inbox, setInbox, patchCfg]);
 
-    // ── Bridge Multi-Connection Manager handlers ─────────────────────────────
-    const handleImportUri = useCallback(() => {
-        const parsed = parseSmartPairingUri(uriInput);
-        if (!parsed) {
-            setBridgeStatus('! Invalid pairing URI. Expected gachachat://pair?..., den://pair?..., ws://..., or JSON.');
-            return;
-        }
-        patchCfg((prev) => ({
-            ...prev,
-            bridgeConnections: upsertBridgeConnection(prev.bridgeConnections, parsed),
-        }));
-        setUriInput('');
-        setQrTargetId(parsed.id);
-        setBridgeStatus(`> IMPORTED "${parsed.name}" with ${parsed.routes.length} route(s).`);
-    }, [uriInput, patchCfg]);
-
-    const handleAddConnection = useCallback(() => {
-        const host = String(draftConn.host || '').trim();
-        if (!host) {
-            setBridgeStatus('! Enter a host or URL (e.g. 192.168.1.42 or my-pc.ts.net).');
-            return;
-        }
-        const port = Math.max(1, Math.min(65535, Number(draftConn.port) || 8794));
-        const code = normalizePairingCode(draftConn.pairingCode) || generateHubPairingCode();
-        const route = normalizeRouteEntry({ type: draftConn.routeType, host, port }, 0);
-        const entry = {
-            id: `hub_${Date.now().toString(36)}`,
-            name: String(draftConn.name || host).trim().slice(0, 48),
-            pairingCode: code,
-            routes: [route],
-            enabled: true,
-        };
-        patchCfg((prev) => ({
-            ...prev,
-            bridgeConnections: upsertBridgeConnection(prev.bridgeConnections, entry),
-        }));
-        setDraftConn({ name: '', host: '', port: '8794', pairingCode: '', routeType: 'lan' });
-        setShowAddForm(false);
-        setQrTargetId(entry.id);
-        setBridgeStatus(`> SAVED "${entry.name}" (${ROUTE_LABELS[route.type] || route.type}).`);
-    }, [draftConn, patchCfg]);
-
-    const handleDeleteConnection = useCallback((connId, connName) => {
-        patchCfg((prev) => ({
-            ...prev,
-            bridgeConnections: removeBridgeConnection(prev.bridgeConnections, connId),
-        }));
-        if (qrTargetId === connId) setQrTargetId('__hub__');
-        if (editingId === connId) setEditingId('');
-        setBridgeStatus(`> DELETED "${connName}".`);
-    }, [patchCfg, qrTargetId, editingId]);
-
+    // ── Bridge Multi-Connection Manager handlers (auto-save on link) ────────
     const handleAutoConnectOne = useCallback(async (conn) => {
         if (!conn) return false;
         setConnectingId(conn.id);
@@ -635,15 +587,72 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         if (winner) {
             patchCfg((prev) => ({
                 ...prev,
-                bridgeConnections: prev.bridgeConnections.map((c) => (c.id === conn.id ? { ...c, lastGoodRouteId: winner.route.id } : c)),
+                bridgeConnections: upsertBridgeConnection(prev.bridgeConnections, {
+                    ...conn,
+                    lastGoodRouteId: winner.route.id,
+                    lastConnectedAt: Date.now(),
+                    preserveExistingName: true,
+                }),
             }));
-            setBridgeStatus(`> CONNECTED "${conn.name}" via ${ROUTE_LABELS[winner.route.type] || winner.route.type} (${winner.ms}ms).`);
+            setBridgeStatus(`> CONNECTED & SAVED "${conn.name}" via ${ROUTE_LABELS[winner.route.type] || winner.route.type} (${winner.ms}ms).`);
         } else {
             setBridgeStatus(`! "${conn.name}" unreachable — tried: ${tried.join(' · ')}`);
         }
         setConnectingId('');
         return Boolean(winner);
     }, [patchCfg]);
+
+    const handleImportUri = useCallback(async () => {
+        const parsed = parseSmartPairingUri(uriInput);
+        if (!parsed) {
+            setBridgeStatus('! Invalid pairing URI. Expected gachachat://pair?..., den://pair?..., ws://..., or JSON.');
+            return;
+        }
+        const savedConn = { ...parsed, lastConnectedAt: Date.now(), preserveExistingName: true };
+        patchCfg((prev) => ({
+            ...prev,
+            bridgeConnections: upsertBridgeConnection(prev.bridgeConnections, savedConn),
+        }));
+        setUriInput('');
+        setQrTargetId(parsed.id);
+        setBridgeStatus(`> AUTO-SAVED "${parsed.name}" (${parsed.routes.length} route(s)) — probing...`);
+        await handleAutoConnectOne(savedConn);
+    }, [uriInput, patchCfg, handleAutoConnectOne]);
+
+    const handleQuickConnect = useCallback(async () => {
+        const host = String(draftConn.host || '').trim();
+        if (!host) {
+            setBridgeStatus('! Enter a host or URL (e.g. 192.168.1.42 or my-pc.ts.net).');
+            return;
+        }
+        const port = Math.max(1, Math.min(65535, Number(draftConn.port) || 8794));
+        const code = normalizePairingCode(draftConn.pairingCode) || generateHubPairingCode();
+        const route = normalizeRouteEntry({ type: draftConn.routeType, host, port }, 0);
+        const entry = {
+            id: `hub_${Date.now().toString(36)}`,
+            name: String(draftConn.name || host).trim().slice(0, 48),
+            pairingCode: code,
+            routes: [route],
+            enabled: true,
+        };
+        const ok = await handleAutoConnectOne(entry);
+        if (ok) {
+            setDraftConn({ name: '', host: '', port: '8794', pairingCode: '', routeType: 'lan' });
+            setShowAddForm(false);
+            setQrTargetId(entry.id);
+        }
+    }, [draftConn, handleAutoConnectOne]);
+
+    const handleDeleteConnection = useCallback((connId, connName) => {
+        patchCfg((prev) => ({
+            ...prev,
+            bridgeConnections: removeBridgeConnection(prev.bridgeConnections, connId),
+        }));
+        if (qrTargetId === connId) setQrTargetId('__hub__');
+        if (editingId === connId) setEditingId('');
+        if (renamingId === connId) setRenamingId('');
+        setBridgeStatus(`> DELETED "${connName}".`);
+    }, [patchCfg, qrTargetId, editingId, renamingId]);
 
     const handleAutoConnectAll = useCallback(async () => {
         const list = cfg.bridgeConnections.filter((c) => c.enabled !== false);
@@ -881,15 +890,18 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
                     />
                     <button type="button" onClick={handleImportUri} style={VIOLET_BTN}>IMPORT</button>
                     <button type="button" onClick={() => setShowAddForm((v) => !v)} style={BTN_BASE}>
-                        {showAddForm ? '×' : '+ ADD'}
+                        {showAddForm ? '×' : 'LINK'}
                     </button>
+                </div>
+                <div style={{ fontSize: '9px', fontFamily: MONO, color: 'var(--text-dim)', marginBottom: '6px' }}>
+                    Connections auto-save whenever you link — rename or delete anytime.
                 </div>
 
                 {showAddForm && (
                     <div style={{ padding: '8px', borderRadius: '4px', border: '1px solid rgba(0,229,255,0.28)', background: 'rgba(0,0,0,0.35)', marginBottom: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <input
                             type="text"
-                            placeholder="Connection Name (e.g. Gaming PC Den)"
+                            placeholder="Label (optional, e.g. Gaming PC Den)"
                             value={draftConn.name}
                             onChange={(e) => setDraftConn((p) => ({ ...p, name: e.target.value }))}
                             style={INPUT_STYLE}
@@ -928,54 +940,112 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
                                 style={{ ...INPUT_STYLE, flex: 1 }}
                             />
                         </div>
-                        <button type="button" onClick={handleAddConnection} style={BTN_BASE}>SAVE CONNECTION</button>
+                        <button type="button" onClick={handleQuickConnect} style={BTN_BASE}>CONNECT &amp; AUTO-SAVE</button>
                     </div>
                 )}
 
                 {/* Saved Connections List */}
                 {cfg.bridgeConnections.length === 0 ? (
                     <div style={{ fontSize: '10px', fontFamily: MONO, color: 'var(--text-dim)', padding: '6px 0' }}>
-                        No saved connections yet. Import a Smart QR URI from Den / GachaChat or click + ADD.
+                        No saved connections yet. Paste a Smart QR URI or click LINK to connect — it saves automatically.
                     </div>
                 ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         {cfg.bridgeConnections.map((conn) => {
                             const isEditing = editingId === conn.id;
+                            const isRenaming = renamingId === conn.id;
                             const probe = probeResults[conn.id];
                             return (
                                 <div key={conn.id} style={{ padding: '8px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(0,0,0,0.3)' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
-                                        <div style={{ fontFamily: MONO, fontSize: '11px', color: '#EBE3D6', fontWeight: 'bold' }}>
-                                            {conn.name}
-                                            <span style={{ marginLeft: '6px', fontSize: '9px', color: probe?.ok ? '#00FF88' : 'var(--text-dim)' }}>
-                                                {probe ? `[${probe.label}]` : `${conn.routes?.length || 0} route(s)`}
-                                            </span>
-                                        </div>
-                                        <div style={{ display: 'flex', gap: '4px' }}>
+                                    {isRenaming ? (
+                                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                            <input
+                                                type="text"
+                                                value={renameDraft}
+                                                onChange={(e) => setRenameDraft(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter' && renameDraft.trim()) {
+                                                        patchCfg((prev) => ({
+                                                            ...prev,
+                                                            bridgeConnections: renameBridgeConnection(prev.bridgeConnections, conn.id, renameDraft),
+                                                        }));
+                                                        setRenamingId('');
+                                                        setBridgeStatus(`> RENAMED to "${renameDraft.trim()}".`);
+                                                    } else if (e.key === 'Escape') {
+                                                        setRenamingId('');
+                                                    }
+                                                }}
+                                                placeholder="Connection name"
+                                                style={{ ...INPUT_STYLE, flex: 1, padding: '4px 6px', fontSize: '10px' }}
+                                                autoFocus
+                                            />
                                             <button
                                                 type="button"
-                                                disabled={connectingId === conn.id}
-                                                onClick={() => handleAutoConnectOne(conn)}
+                                                onClick={() => {
+                                                    if (!renameDraft.trim()) return;
+                                                    patchCfg((prev) => ({
+                                                        ...prev,
+                                                        bridgeConnections: renameBridgeConnection(prev.bridgeConnections, conn.id, renameDraft),
+                                                    }));
+                                                    setRenamingId('');
+                                                    setBridgeStatus(`> RENAMED to "${renameDraft.trim()}".`);
+                                                }}
                                                 style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px' }}
                                             >
-                                                {connectingId === conn.id ? '...' : 'CONNECT'}
+                                                SAVE
                                             </button>
                                             <button
                                                 type="button"
-                                                onClick={() => setEditingId(isEditing ? '' : conn.id)}
+                                                onClick={() => setRenamingId('')}
                                                 style={{ ...VIOLET_BTN, padding: '4px 6px', fontSize: '9px' }}
                                             >
-                                                {isEditing ? 'DONE' : 'EDIT'}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => handleDeleteConnection(conn.id, conn.name)}
-                                                style={{ ...PINK_BTN, padding: '4px 6px', fontSize: '9px' }}
-                                            >
-                                                DEL
+                                                CANCEL
                                             </button>
                                         </div>
-                                    </div>
+                                    ) : (
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
+                                            <div style={{ fontFamily: MONO, fontSize: '11px', color: '#EBE3D6', fontWeight: 'bold' }}>
+                                                {conn.name}
+                                                <span style={{ marginLeft: '6px', fontSize: '9px', color: probe?.ok ? '#00FF88' : 'var(--text-dim)' }}>
+                                                    {probe ? `[${probe.label}]` : `${conn.routes?.length || 0} route(s)`}
+                                                </span>
+                                            </div>
+                                            <div style={{ display: 'flex', gap: '4px' }}>
+                                                <button
+                                                    type="button"
+                                                    disabled={connectingId === conn.id}
+                                                    onClick={() => handleAutoConnectOne(conn)}
+                                                    style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px' }}
+                                                >
+                                                    {connectingId === conn.id ? '...' : 'CONNECT'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setRenamingId(conn.id);
+                                                        setRenameDraft(conn.name || '');
+                                                    }}
+                                                    style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px', borderColor: 'rgba(255,213,79,0.45)', color: '#FFD54F', background: 'rgba(255,213,79,0.08)' }}
+                                                >
+                                                    RENAME
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setEditingId(isEditing ? '' : conn.id)}
+                                                    style={{ ...VIOLET_BTN, padding: '4px 6px', fontSize: '9px' }}
+                                                >
+                                                    {isEditing ? 'DONE' : 'ROUTES'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleDeleteConnection(conn.id, conn.name)}
+                                                    style={{ ...PINK_BTN, padding: '4px 6px', fontSize: '9px' }}
+                                                >
+                                                    DEL
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
 
                                     {isEditing && (
                                         <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>

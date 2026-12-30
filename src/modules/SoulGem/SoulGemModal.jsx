@@ -1,22 +1,183 @@
-// ✨ GACHASWIPE SOUL GEM CONSTELLATION — Cyberpunk Facelift (Full Untruncated Memories) ✨
-// Keeps GachaSwipe's existing Quick-Glance Profile & DatingProfileHUD 100% untouched!
-// Uses zero-LLM deterministic extractSoulIdentityCards() + neon-cyan/hot-pink glass styling.
-import React, { useMemo, useState } from 'react';
-import { extractSoulIdentityCards } from '../../utils/soulIdentityAdapter.js';
+// ✨ GACHASWIPE SOUL GEM CONSTELLATION — Full Pan/Zoom + Sub-Node Shards ✨
+// Zero-LLM deterministic extraction (extractSoulIdentityCards) + full untruncated memories.
+// Ported from GachaChat/Den SoulGemView and restyled in GachaSwipe's neon-cyan/hot-pink aesthetic.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { buildGachaSwipeSoulGraph, GS_SOUL_GEM_PALETTES } from './soulGraphBuilder.js';
+import './soulGem.css';
 
-const PILLARS = [
-    { id: 'identity', label: 'IDENTITY', color: '#00E5FF', icon: '◈' },
-    { id: 'heart', label: 'HEART', color: '#FF107A', icon: '♥' },
-    { id: 'memories', label: 'MEMORIES', color: '#00FF41', icon: '◆' },
-    { id: 'journal', label: 'JOURNAL', color: '#B533FF', icon: '✎' },
-    { id: 'lore', label: 'LOREBOOK', color: '#FFB000', icon: '⌘' },
-    { id: 'meow', label: 'M.E.O.W.', color: '#39FF14', icon: '⌖' },
-    { id: 'bond', label: 'BOND / VIP', color: '#FF69B4', icon: '★' },
-];
+const CX = 500;
+const CY = 360;
+
+const MOOD_PULSE_SECONDS = {
+    CALM: '4.6s',
+    WARM: '3.6s',
+    COZY: '4.0s',
+    PLAYFUL: '2.9s',
+    MISCHIEVOUS: '2.5s',
+    CURIOUS: '3.2s',
+    FLUSTERED: '2.2s',
+    HEATED: '1.5s',
+    TENSE: '1.8s',
+    SOFT: '4.2s',
+    TIRED: '5.4s',
+    FOCUSED: '3.0s',
+};
+
+function curvePath(x1, y1, x2, y2, bend = 0.14) {
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const cx = mx - dy * bend;
+    const cy = my + dx * bend;
+    return `M ${x1} ${y1} Q ${cx} ${cy} ${x2} ${y2}`;
+}
+
+function StardustCanvas({ soulColor, soulAccent }) {
+    const canvasRef = useRef(null);
+
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return undefined;
+        const reduced = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return undefined;
+
+        let raf = 0;
+        let width = 0;
+        let height = 0;
+        const motes = Array.from({ length: 46 }, (_, i) => ({
+            x: Math.random(),
+            y: Math.random(),
+            r: 0.8 + Math.random() * 2.1,
+            speed: 0.00018 + Math.random() * 0.00038,
+            drift: (Math.random() - 0.5) * 0.00014,
+            phase: i * 0.8,
+            accent: i % 3 === 0,
+        }));
+
+        const resize = () => {
+            width = canvas.clientWidth || window.innerWidth;
+            height = canvas.clientHeight || window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+        };
+        resize();
+        window.addEventListener('resize', resize);
+
+        const draw = (t) => {
+            ctx.clearRect(0, 0, width, height);
+            for (const m of motes) {
+                if (!reduced) {
+                    m.y -= m.speed;
+                    m.x += m.drift + Math.sin(t * 0.0007 + m.phase) * 0.00008;
+                    if (m.y < -0.02) { m.y = 1.02; m.x = Math.random(); }
+                    if (m.x < -0.02) { m.x = 1.02; }
+                    if (m.x > 1.02) { m.x = -0.02; }
+                }
+                const pulse = 0.32 + 0.55 * (0.5 + 0.5 * Math.sin(t * 0.0018 + m.phase));
+                ctx.beginPath();
+                ctx.arc(m.x * width, m.y * height, m.r, 0, Math.PI * 2);
+                ctx.fillStyle = m.accent ? soulAccent : soulColor;
+                ctx.globalAlpha = pulse * 0.52;
+                ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            if (!reduced) raf = requestAnimationFrame(draw);
+        };
+        raf = requestAnimationFrame(draw);
+
+        return () => {
+            if (raf) cancelAnimationFrame(raf);
+            window.removeEventListener('resize', resize);
+        };
+    }, [soulColor, soulAccent]);
+
+    return <canvas ref={canvasRef} className="gs-sg-stardust-canvas" aria-hidden="true" />;
+}
+
+function SoulGemCore({ x, y, soulColor, soulAccent, name, mood, selected, onClick, onMouseEnter, onMouseLeave }) {
+    const pulseDur = MOOD_PULSE_SECONDS[String(mood || 'WARM').toUpperCase()] || '4.0s';
+    return (
+        <g
+            transform={`translate(${x}, ${y})`}
+            className={`gs-sg-core-group ${selected ? 'selected' : ''}`}
+            style={{ '--sg-pulse-dur': pulseDur }}
+            onClick={onClick}
+            onMouseEnter={onMouseEnter}
+            onMouseLeave={onMouseLeave}
+            role="button"
+            tabIndex={0}
+            aria-label={`${name} Soul Gem`}
+        >
+            <circle className="gs-sg-core-aura" cx="0" cy="0" r="94" fill="url(#gs-sg-aura-grad)" />
+            <g className="gs-sg-rune-ring-outer">
+                <circle cx="0" cy="0" r="80" fill="none" stroke={soulAccent} strokeOpacity="0.38" strokeWidth="1" strokeDasharray="6 10 2 10" />
+                <circle cx="0" cy="-80" r="2.6" fill={soulAccent} />
+                <circle cx="0" cy="80" r="2.6" fill={soulColor} />
+                <circle cx="80" cy="0" r="2.2" fill={soulAccent} />
+                <circle cx="-80" cy="0" r="2.2" fill={soulColor} />
+            </g>
+            <g className="gs-sg-rune-ring-inner">
+                <circle cx="0" cy="0" r="65" fill="none" stroke={soulColor} strokeOpacity="0.44" strokeWidth="1" strokeDasharray="20 8" />
+                <polygon points="0,-65 6,-57 -6,-57" fill={soulAccent} fillOpacity="0.78" />
+                <polygon points="0,65 6,57 -6,57" fill={soulColor} fillOpacity="0.78" />
+            </g>
+
+            {/* Golden pedestal */}
+            <path d="M -22 24 C -18 46 -7 54 0 66 C 7 54 18 46 22 24 Z" fill="url(#gs-sg-gold-grad)" stroke="#FFF2B8" strokeWidth="0.9" strokeOpacity="0.75" />
+            <path d="M -10 52 L 0 69 L 10 52 L 0 56 Z" fill="#141021" stroke={soulAccent} strokeWidth="0.9" />
+
+            {/* Faceted crystal gem */}
+            <g className="gs-sg-gem-crystal">
+                <path
+                    d="M 0 -46 C 24 -44 35 -20 33 6 C 31 28 16 42 0 47 C -16 42 -31 28 -33 6 C -35 -20 -24 -44 0 -46 Z"
+                    fill="url(#gs-sg-gem-fill)"
+                    stroke={soulColor}
+                    strokeWidth="1.6"
+                />
+                <g clipPath="url(#gs-sg-gem-clip)">
+                    <polygon points="0,-46 -28,-12 0,-6" fill="#FFFFFF" fillOpacity="0.26" />
+                    <polygon points="0,-46 28,-12 0,-6" fill={soulAccent} fillOpacity="0.22" />
+                    <polygon points="-28,-12 0,-6 -24,24" fill="#000000" fillOpacity="0.18" />
+                    <polygon points="28,-12 0,-6 24,24" fill="#FFFFFF" fillOpacity="0.14" />
+                    <polygon points="0,-6 -24,24 0,47" fill="#000000" fillOpacity="0.28" />
+                    <polygon points="0,-6 24,24 0,47" fill={soulColor} fillOpacity="0.24" />
+                    <ellipse cx="0" cy="-2" rx="14" ry="20" fill="#FFFFFF" fillOpacity="0.34" />
+                    <path d="M -16 -30 Q -6 -16 -14 8" fill="none" stroke="#FFFFFF" strokeOpacity="0.68" strokeWidth="2.4" strokeLinecap="round" />
+                </g>
+            </g>
+
+            {/* Golden crown */}
+            <path
+                d="M -29 -12 C -37 -20 -31 -40 -14 -45 L -9 -58 L 0 -47 L 9 -58 L 14 -45 C 31 -40 37 -20 29 -12 C 25 -26 16 -38 0 -40 C -16 -38 -25 -26 -29 -12 Z"
+                fill="url(#gs-sg-gold-grad)"
+                stroke="#FFF5CC"
+                strokeWidth="0.9"
+                strokeOpacity="0.82"
+            />
+            <circle cx="0" cy="-47" r="3.4" fill="#FFFFFF" stroke={soulAccent} strokeWidth="1" />
+            <circle cx="-30" cy="-12" r="2.6" fill={soulAccent} />
+            <circle cx="30" cy="-12" r="2.6" fill={soulAccent} />
+
+            <text y="99" textAnchor="middle" className="gs-sg-core-label" fill={soulAccent}>
+                {String(name || 'SOUL').toUpperCase()}
+            </text>
+            <text y="114" textAnchor="middle" className="gs-sg-core-sub">
+                {String(mood || 'WARM').toUpperCase()} SOUL GEM
+            </text>
+        </g>
+    );
+}
 
 export default function SoulGemModal({
     waifu,
     chat = null,
+    matchedChats = [],
+    activeChatId = '',
+    onSelectCharacter,
+    onUpdateSoulPalette,
     memories = [],
     journal = [],
     lorebook = [],
@@ -31,295 +192,737 @@ export default function SoulGemModal({
     onDeleteLore,
     onClose,
 }) {
-    const [activePillar, setActivePillar] = useState('identity');
-    const [zoom, setZoom] = useState(1);
-    const [memDraft, setMemDraft] = useState('');
-    const [journalDraft, setJournalDraft] = useState('');
-    const [loreKeyDraft, setLoreKeyDraft] = useState('');
-    const [loreBodyDraft, setLoreBodyDraft] = useState('');
+    const [hoveredId, setHoveredId] = useState('');
+    const [echoId, setEchoId] = useState('');
+    const [openedId, setOpenedId] = useState('');
+    const stageRef = useRef(null);
+    const [stageSize, setStageSize] = useState(() => ({
+        w: typeof window !== 'undefined' ? (window.innerWidth || 1000) : 1000,
+        h: typeof window !== 'undefined' ? (window.innerHeight || 720) : 720,
+    }));
+    const [cam, setCam] = useState({ tx: 0, ty: 0, scale: 1 });
+    const camRef = useRef(cam);
+    const initializedCamRef = useRef(false);
+    const [isDragging, setIsDragging] = useState(false);
+    const pointersRef = useRef(new Map());
+    const gestureRef = useRef({ mode: 'none' });
+    const suppressClickRef = useRef(false);
 
-    const extracted = useMemo(() => extractSoulIdentityCards(waifu || {}), [waifu]);
+    const [memText, setMemText] = useState('');
+    const [memKeys, setMemKeys] = useState('');
+    const [loreKey, setLoreKey] = useState('');
+    const [loreBody, setLoreBody] = useState('');
+    const [journalText, setJournalText] = useState('');
+
+    useEffect(() => {
+        camRef.current = cam;
+    }, [cam]);
+
+    const fitScale = useMemo(
+        () => Math.min(1.05, Math.max(0.48, Math.min(stageSize.w / 760, stageSize.h / 740))),
+        [stageSize.w, stageSize.h],
+    );
+
+    useEffect(() => {
+        const el = stageRef.current;
+        if (!el) return undefined;
+        const measure = () => {
+            const w = el.clientWidth || window.innerWidth || 1000;
+            const h = el.clientHeight || window.innerHeight || 720;
+            setStageSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+        };
+        measure();
+        let ro = null;
+        if (typeof globalThis.ResizeObserver !== 'undefined') {
+            ro = new globalThis.ResizeObserver(measure);
+            ro.observe(el);
+        }
+        window.addEventListener('resize', measure);
+        return () => {
+            if (ro) ro.disconnect();
+            window.removeEventListener('resize', measure);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!initializedCamRef.current && stageSize.w > 0 && stageSize.h > 0) {
+            initializedCamRef.current = true;
+            setCam({ tx: 0, ty: 0, scale: fitScale });
+        }
+    }, [stageSize.w, stageSize.h, fitScale]);
+
+    const graph = useMemo(() => buildGachaSwipeSoulGraph({
+        waifu: waifu || {},
+        chat: chat || {},
+        memories,
+        journal,
+        lorebook,
+        syncScore,
+        sparkTokens,
+    }), [waifu, chat, memories, journal, lorebook, syncScore, sparkTokens]);
+
+    const nodeMap = useMemo(() => {
+        const map = new Map();
+        map.set('soul_gem', {
+            ...graph.center,
+            kind: 'center',
+            label: graph.name,
+            title: `${graph.name} Soul Gem`,
+            content: graph.center.heartPage || 'Core identity nexus.',
+        });
+        for (const p of graph.pillars || []) map.set(p.id, { ...p, kind: 'pillar', title: p.label, content: p.summary });
+        for (const n of graph.nodes || []) map.set(n.id, n);
+        return map;
+    }, [graph]);
+
+    const openedNode = openedId ? (nodeMap.get(openedId) || null) : null;
+    const echoNode = echoId ? (nodeMap.get(echoId) || null) : null;
+    const showBgEcho = Boolean(hoveredId && !openedId && echoNode);
+
+    const connectedEdges = useMemo(() => {
+        const activeId = hoveredId || openedId;
+        const set = new Set();
+        if (!activeId) return set;
+        const node = nodeMap.get(activeId);
+        for (const e of graph.edges || []) {
+            if (e.from === activeId || e.to === activeId) set.add(e.id);
+            if (node?.pillarId && e.from === 'soul_gem' && e.to === node.pillarId) set.add(e.id);
+        }
+        return set;
+    }, [graph.edges, hoveredId, openedId, nodeMap]);
+
+    const resonancePeers = useMemo(() => {
+        if (!openedId || openedId === 'soul_gem') return [];
+        const peers = [];
+        for (const e of graph.edges || []) {
+            if (e.kind !== 'resonance') continue;
+            if (e.from === openedId && nodeMap.has(e.to)) peers.push({ node: nodeMap.get(e.to), keyword: e.keyword });
+            else if (e.to === openedId && nodeMap.has(e.from)) peers.push({ node: nodeMap.get(e.from), keyword: e.keyword });
+        }
+        return peers;
+    }, [graph.edges, openedId, nodeMap]);
+
+    useEffect(() => {
+        const onKey = (e) => {
+            if (e.key === 'Escape') {
+                if (openedId) setOpenedId('');
+                else onClose?.();
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [openedId, onClose]);
+
+    const focusNode = useCallback((nodeId) => {
+        if (suppressClickRef.current) {
+            suppressClickRef.current = false;
+            return;
+        }
+        setEchoId(nodeId);
+        setOpenedId(nodeId);
+    }, []);
+
+    const clampScale = (s) => Math.max(0.32, Math.min(3.2, s));
+
+    useEffect(() => {
+        const el = stageRef.current;
+        if (!el) return undefined;
+        const onWheelNative = (e) => {
+            if (openedId) return;
+            e.preventDefault();
+            const rect = el.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            const cx = rect.width / 2;
+            const cy = rect.height / 2;
+            const factor = e.deltaY > 0 ? 0.9 : 1.11;
+            const cur = camRef.current;
+            const nextScale = clampScale(cur.scale * factor);
+            const worldX = (mx - cx - cur.tx) / cur.scale;
+            const worldY = (my - cy - cur.ty) / cur.scale;
+            setCam({
+                tx: mx - cx - worldX * nextScale,
+                ty: my - cy - worldY * nextScale,
+                scale: nextScale,
+            });
+        };
+        el.addEventListener('wheel', onWheelNative, { passive: false });
+        return () => el.removeEventListener('wheel', onWheelNative);
+    }, [openedId]);
+
+    const enterPinchMode = useCallback(() => {
+        const el = stageRef.current;
+        if (!el) return;
+        const pts = [...pointersRef.current.values()];
+        if (pts.length < 2) return;
+        const rect = el.getBoundingClientRect();
+        const [p1, p2] = pts;
+        const startDist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        const startMidX = ((p1.x + p2.x) / 2) - rect.left;
+        const startMidY = ((p1.y + p2.y) / 2) - rect.top;
+        const cx = rect.width / 2;
+        const cy = rect.height / 2;
+        const cur = camRef.current;
+        gestureRef.current = {
+            mode: 'pinch',
+            startDist: Math.max(8, startDist),
+            startScale: cur.scale,
+            cx,
+            cy,
+            worldX: (startMidX - cx - cur.tx) / cur.scale,
+            worldY: (startMidY - cy - cur.ty) / cur.scale,
+        };
+        suppressClickRef.current = true;
+        setIsDragging(true);
+    }, []);
+
+    const onPointerDown = useCallback((e) => {
+        if (openedId) return;
+        pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointersRef.current.size === 1) {
+            suppressClickRef.current = false;
+            const cur = camRef.current;
+            gestureRef.current = {
+                mode: 'pan',
+                pointerId: e.pointerId,
+                startX: e.clientX,
+                startY: e.clientY,
+                startTx: cur.tx,
+                startTy: cur.ty,
+                moved: false,
+            };
+        } else if (pointersRef.current.size >= 2) {
+            enterPinchMode();
+        }
+    }, [openedId, enterPinchMode]);
+
+    const onPointerMove = useCallback((e) => {
+        if (!pointersRef.current.has(e.pointerId)) return;
+        pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (pointersRef.current.size >= 2) {
+            if (gestureRef.current.mode !== 'pinch') enterPinchMode();
+            const g = gestureRef.current;
+            const el = stageRef.current;
+            if (!el || g.mode !== 'pinch') return;
+            const [p1, p2] = [...pointersRef.current.values()];
+            const rect = el.getBoundingClientRect();
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            const midX = ((p1.x + p2.x) / 2) - rect.left;
+            const midY = ((p1.y + p2.y) / 2) - rect.top;
+            const nextScale = clampScale(g.startScale * (dist / g.startDist));
+            setCam({
+                tx: midX - g.cx - g.worldX * nextScale,
+                ty: midY - g.cy - g.worldY * nextScale,
+                scale: nextScale,
+            });
+            return;
+        }
+
+        const g = gestureRef.current;
+        if (g.mode === 'pan' && g.pointerId === e.pointerId) {
+            const dx = e.clientX - g.startX;
+            const dy = e.clientY - g.startY;
+            if (!g.moved && Math.hypot(dx, dy) >= 6) {
+                g.moved = true;
+                suppressClickRef.current = true;
+                setIsDragging(true);
+                try { stageRef.current?.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+            }
+            if (g.moved) {
+                setCam((c) => ({ ...c, tx: g.startTx + dx, ty: g.startTy + dy }));
+            }
+        }
+    }, [enterPinchMode]);
+
+    const onPointerEnd = useCallback((e) => {
+        if (pointersRef.current.has(e.pointerId)) {
+            pointersRef.current.delete(e.pointerId);
+        }
+        try { stageRef.current?.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+        if (pointersRef.current.size === 1) {
+            const [[remId, remPt]] = [...pointersRef.current.entries()];
+            const cur = camRef.current;
+            gestureRef.current = {
+                mode: 'pan',
+                pointerId: remId,
+                startX: remPt.x,
+                startY: remPt.y,
+                startTx: cur.tx,
+                startTy: cur.ty,
+                moved: true,
+            };
+        } else if (pointersRef.current.size === 0) {
+            gestureRef.current = { mode: 'none' };
+            setIsDragging(false);
+        }
+    }, []);
+
+    const zoomBy = (factor) => setCam((c) => ({ ...c, scale: clampScale(c.scale * factor) }));
+    const resetCam = () => setCam({ tx: 0, ty: 0, scale: fitScale });
+
     if (!waifu) return null;
 
-    const fullMemories = Array.isArray(memories) ? memories : [];
-    const fullJournal = Array.isArray(journal) ? journal : [];
-    const fullLore = Array.isArray(lorebook) ? lorebook : [];
-    const routine = waifu.meowRoutine || null;
+    const activePillarId = openedNode?.kind === 'pillar' ? openedNode.id : (openedNode?.pillarId || '');
+    const targetId = activeChatId || waifu.id;
 
-    const pillarCounts = {
-        identity: extracted.identityCards.length,
-        heart: extracted.heartCards.length,
-        memories: fullMemories.length,
-        journal: fullJournal.length,
-        lore: fullLore.length,
-        meow: routine ? 6 : 0,
-        bond: (Array.isArray(waifu.vipSets) ? waifu.vipSets.length : 0) + 1,
+    const handleAddMemory = () => {
+        const text = memText.trim();
+        if (!text) return;
+        const keywords = memKeys.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+        onAddMemory?.(text, keywords);
+        setMemText('');
+        setMemKeys('');
     };
 
-    const activeMeta = PILLARS.find((p) => p.id === activePillar) || PILLARS[0];
-    const mono = "ui-monospace, 'SF Mono', Menlo, monospace";
+    const handleAddLore = () => {
+        const content = loreBody.trim();
+        if (!content) return;
+        const keys = loreKey.split(',').map((s) => s.trim()).filter(Boolean);
+        onAddLore?.({
+            name: keys[0] || 'Lore Entry',
+            keys,
+            content,
+            enabled: true,
+        });
+        setLoreKey('');
+        setLoreBody('');
+    };
+
+    const handleAddJournal = () => {
+        const content = journalText.trim();
+        if (!content) return;
+        onAddJournal?.(content);
+        setJournalText('');
+    };
 
     return (
         <div
-            onClick={onClose}
+            className="gs-sg-shell"
             style={{
-                position: 'fixed',
-                inset: 0,
-                zIndex: 99980,
-                background: 'radial-gradient(circle at 50% 35%, rgba(0,229,255,0.14), rgba(6,4,14,0.96) 65%)',
-                backdropFilter: 'blur(14px)',
-                display: 'flex',
-                flexDirection: 'column',
-                padding: 12,
-                color: '#fff',
-                fontFamily: mono,
-                boxSizing: 'border-box',
+                '--sg-color': graph.soulColor,
+                '--sg-accent': graph.soulAccent,
             }}
         >
+            <StardustCanvas soulColor={graph.soulColor} soulAccent={graph.soulAccent} />
+
+            {/* Background hover echo */}
+            {showBgEcho && (
+                <div className="gs-sg-bg-echo" aria-hidden="true">
+                    <div style={{ fontSize: 11, letterSpacing: '0.18em', color: echoNode.color || graph.soulColor, opacity: 0.78 }}>
+                        {echoNode.kind === 'center' ? 'SOUL NEXUS' : String(echoNode.kind || echoNode.label).toUpperCase()}
+                    </div>
+                    <div style={{ fontSize: 'clamp(22px, 4vw, 44px)', fontWeight: 900, color: '#ffffff', opacity: 0.14, textAlign: 'center', maxWidth: '82vw', lineHeight: 1.15 }}>
+                        {echoNode.title || echoNode.label}
+                    </div>
+                    {echoNode.content && (
+                        <div style={{ fontSize: 12, color: '#e2f4ff', opacity: 0.18, maxWidth: 680, textAlign: 'center', lineHeight: 1.6, marginTop: 12, whiteSpace: 'pre-wrap' }}>
+                            {String(echoNode.content)}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* Top floating sanctuary bar */}
+            <div className="gs-sg-topbar">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', maxWidth: '72vw' }}>
+                    {Array.isArray(matchedChats) && matchedChats.length > 0 ? matchedChats.map((m) => (
+                        <button
+                            key={m.id}
+                            type="button"
+                            className={`gs-sg-pill ${m.id === targetId ? 'active' : ''}`}
+                            onClick={() => {
+                                setOpenedId('');
+                                onSelectCharacter?.(m.id);
+                            }}
+                        >
+                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: m.waifu?.soulColor || '#00E5FF', boxShadow: `0 0 8px ${m.waifu?.soulColor || '#00E5FF'}` }} />
+                            {m.waifu?.name || m.id}
+                        </button>
+                    )) : (
+                        <span className="gs-sg-pill active">
+                            💎 {graph.name}
+                        </span>
+                    )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 9.5, color: 'rgba(235,227,214,0.68)' }}>
+                        {graph.counts.memories} MEM · {graph.counts.journal} JRNL · {graph.counts.lore} LORE · {(graph.nodes || []).length} SHARDS
+                    </span>
+                    {onUpdateSoulPalette && (
+                        <div style={{ display: 'flex', gap: 5 }}>
+                            {GS_SOUL_GEM_PALETTES.map((pal) => (
+                                <button
+                                    key={pal.id}
+                                    type="button"
+                                    title={pal.label}
+                                    onClick={() => onUpdateSoulPalette(targetId, pal.color, pal.accent)}
+                                    style={{
+                                        width: 13,
+                                        height: 13,
+                                        borderRadius: '50%',
+                                        border: graph.soulColor === pal.color ? '2px solid #fff' : '1px solid rgba(255,255,255,0.28)',
+                                        background: pal.color,
+                                        boxShadow: `0 0 8px ${pal.color}`,
+                                        cursor: 'pointer',
+                                        padding: 0,
+                                    }}
+                                />
+                            ))}
+                        </div>
+                    )}
+                    <button type="button" className="gs-sg-circle-btn close" onClick={onClose} title="Close Soul Gem">
+                        ✕
+                    </button>
+                </div>
+            </div>
+
+            {/* Interactive Pan / Wheel-Zoom / Pinch-Zoom Constellation SVG */}
             <div
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                    maxWidth: 920,
-                    width: '100%',
-                    height: '100%',
-                    maxHeight: '92vh',
-                    margin: 'auto',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    borderRadius: 14,
-                    border: `1px solid ${activeMeta.color}88`,
-                    background: 'rgba(10, 7, 22, 0.94)',
-                    boxShadow: `0 0 42px ${activeMeta.color}30, inset 0 0 24px rgba(0,229,255,0.06)`,
-                    overflow: 'hidden',
-                }}
+                ref={stageRef}
+                className="gs-sg-stage"
+                onPointerDown={onPointerDown}
+                onPointerMove={onPointerMove}
+                onPointerUp={onPointerEnd}
+                onPointerCancel={onPointerEnd}
+                style={{ cursor: isDragging ? 'grabbing' : 'grab' }}
             >
-                {/* Header */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', borderBottom: `1px solid ${activeMeta.color}40`, gap: 8 }}>
-                    <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13.5, fontWeight: 900, letterSpacing: '0.1em', color: activeMeta.color }}>
-                            💎 SOUL_GEM // {String(extracted.name).toUpperCase()}
-                        </div>
-                        <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.55)', marginTop: 2 }}>
-                            &gt; CANONICAL_ID: {extracted.canonicalId} · ZERO-LLM EXTRACTION · FULL MEMORIES
-                        </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <button type="button" onClick={() => setZoom((z) => Math.max(0.75, Number((z - 0.1).toFixed(2))))} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: 5, padding: '4px 8px', cursor: 'pointer', fontFamily: mono, fontSize: 10 }}>-</button>
-                        <button type="button" onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))} style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.2)', color: '#fff', borderRadius: 5, padding: '4px 8px', cursor: 'pointer', fontFamily: mono, fontSize: 10 }}>+</button>
-                        <button type="button" onClick={onClose} style={{ background: 'rgba(255,16,122,0.16)', border: '1px solid #FF107A', color: '#FF107A', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', fontFamily: mono, fontWeight: 900, fontSize: 11 }}>✕ CLOSE</button>
-                    </div>
-                </div>
+                <svg className="gs-sg-svg" viewBox={`0 0 ${stageSize.w} ${stageSize.h}`}>
+                    <defs>
+                        <radialGradient id="gs-sg-aura-grad" cx="50%" cy="50%" r="50%">
+                            <stop offset="0%" stopColor={graph.soulColor} stopOpacity="0.48" />
+                            <stop offset="52%" stopColor={graph.soulAccent} stopOpacity="0.16" />
+                            <stop offset="100%" stopColor={graph.soulColor} stopOpacity="0" />
+                        </radialGradient>
+                        <linearGradient id="gs-sg-gem-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.92" />
+                            <stop offset="30%" stopColor={graph.soulColor} stopOpacity="0.95" />
+                            <stop offset="100%" stopColor={graph.soulAccent} stopOpacity="0.72" />
+                        </linearGradient>
+                        <linearGradient id="gs-sg-gold-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stopColor="#FFF4C2" />
+                            <stop offset="50%" stopColor="#E6B84C" />
+                            <stop offset="100%" stopColor="#9C6E1F" />
+                        </linearGradient>
+                        <clipPath id="gs-sg-gem-clip">
+                            <path d="M 0 -46 C 24 -44 35 -20 33 6 C 31 28 16 42 0 47 C -16 42 -31 28 -33 6 C -35 -20 -24 -44 0 -46 Z" />
+                        </clipPath>
+                    </defs>
 
-                {/* Constellation Orbit Ribbon */}
-                <div style={{ padding: '12px 14px', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', flexShrink: 0, background: 'rgba(0,0,0,0.28)' }}>
-                    {PILLARS.map((p) => {
-                        const on = p.id === activePillar;
-                        return (
-                            <button
-                                key={p.id}
-                                type="button"
-                                onClick={() => setActivePillar(p.id)}
-                                style={{
-                                    flex: '0 0 auto',
-                                    padding: '7px 11px',
-                                    borderRadius: 999,
-                                    cursor: 'pointer',
-                                    fontFamily: mono,
-                                    fontSize: 10,
-                                    fontWeight: 800,
-                                    letterSpacing: '0.06em',
-                                    border: `1px solid ${on ? p.color : `${p.color}44`}`,
-                                    background: on ? `${p.color}24` : 'rgba(0,0,0,0.4)',
-                                    color: on ? p.color : 'rgba(255,255,255,0.68)',
-                                    boxShadow: on ? `0 0 14px ${p.color}44` : 'none',
-                                    transform: `scale(${on ? Math.min(1.06, zoom) : Math.min(1, zoom)})`,
-                                    transition: 'all 0.16s ease',
-                                }}
-                            >
-                                {p.icon} {p.label} [{pillarCounts[p.id] ?? 0}]
-                            </button>
-                        );
-                    })}
-                </div>
+                    <g transform={`translate(${stageSize.w / 2 + cam.tx} ${stageSize.h / 2 + cam.ty}) scale(${cam.scale}) translate(${-CX} ${-CY})`}>
+                        {/* Faint orbital rings */}
+                        <circle cx={CX} cy={CY} r="195" fill="none" stroke={graph.soulColor} strokeOpacity="0.14" strokeDasharray="4 10" />
+                        <circle cx={CX} cy={CY} r="300" fill="none" stroke={graph.soulAccent} strokeOpacity="0.1" strokeDasharray="2 12" />
 
-                {/* Scrollable Body — ZERO truncation of memories or cards! */}
-                <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    {activePillar === 'identity' && extracted.identityCards.map((card) => (
-                        <div key={card.id} style={{ border: '1px solid rgba(0,229,255,0.35)', borderLeft: '3px solid #00E5FF', borderRadius: 8, padding: '10px 12px', background: 'rgba(0,229,255,0.05)' }}>
-                            <div style={{ fontSize: 10, fontWeight: 900, color: '#00E5FF', marginBottom: 4 }}>&gt; {card.title}</div>
-                            <div style={{ fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap', color: 'rgba(255,255,255,0.92)' }}>{card.content}</div>
-                        </div>
-                    ))}
-
-                    {activePillar === 'heart' && (extracted.heartCards.length === 0 ? (
-                        <div style={{ opacity: 0.55, fontSize: 11.5, textAlign: 'center', padding: 20 }}>No Heart / Backstory cards extracted yet.</div>
-                    ) : extracted.heartCards.map((card) => (
-                        <div key={card.id} style={{ border: '1px solid rgba(255,16,122,0.35)', borderLeft: '3px solid #FF107A', borderRadius: 8, padding: '10px 12px', background: 'rgba(255,16,122,0.05)' }}>
-                            <div style={{ fontSize: 10, fontWeight: 900, color: '#FF107A', marginBottom: 4 }}>&gt; {card.title}</div>
-                            <div style={{ fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap', color: 'rgba(255,255,255,0.92)' }}>{card.content}</div>
-                        </div>
-                    )))}
-
-                    {activePillar === 'memories' && (
-                        <>
-                            {onAddMemory && (
-                                <div style={{ display: 'flex', gap: 6 }}>
-                                    <textarea
-                                        rows={2}
-                                        value={memDraft}
-                                        onChange={(e) => setMemDraft(e.target.value)}
-                                        placeholder="Add a full untruncated memory..."
-                                        style={{ flex: 1, background: '#070512', color: '#fff', border: '1px solid rgba(0,255,65,0.4)', borderRadius: 6, padding: '7px 9px', fontFamily: mono, fontSize: 11 }}
+                        {/* Edges: pillar filaments, shard filaments, and resonance arcs */}
+                        {(graph.edges || []).map((e) => {
+                            const a = nodeMap.get(e.from);
+                            const b = nodeMap.get(e.to);
+                            if (!a || !b) return null;
+                            const hot = connectedEdges.has(e.id);
+                            if (e.kind === 'resonance') {
+                                return (
+                                    <path
+                                        key={e.id}
+                                        d={curvePath(a.x, a.y, b.x, b.y, 0.2)}
+                                        fill="none"
+                                        stroke={graph.soulAccent}
+                                        strokeWidth={hot ? 1.8 : 0.9}
+                                        strokeOpacity={hot ? 0.82 : 0.2}
+                                        strokeDasharray="4 6"
                                     />
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            if (!memDraft.trim()) return;
-                                            onAddMemory(memDraft.trim());
-                                            setMemDraft('');
-                                        }}
-                                        style={{ background: 'rgba(0,255,65,0.16)', border: '1px solid #00FF41', color: '#00FF41', borderRadius: 6, padding: '6px 12px', cursor: 'pointer', fontFamily: mono, fontWeight: 900, fontSize: 10.5 }}
+                                );
+                            }
+                            if (e.kind === 'shard') {
+                                return (
+                                    <path
+                                        key={e.id}
+                                        d={curvePath(a.x, a.y, b.x, b.y, 0.1)}
+                                        fill="none"
+                                        stroke={b.color || graph.soulColor}
+                                        strokeWidth={hot ? 1.8 : 0.9}
+                                        strokeOpacity={hot ? 0.88 : 0.3}
+                                    />
+                                );
+                            }
+                            return (
+                                <path
+                                    key={e.id}
+                                    d={curvePath(a.x, a.y, b.x, b.y, 0.08)}
+                                    fill="none"
+                                    stroke={b.color || graph.soulColor}
+                                    strokeWidth={hot ? 2.4 : 1.3}
+                                    strokeOpacity={hot ? 0.92 : 0.38}
+                                />
+                            );
+                        })}
+
+                        {/* Orbiting sub-node shards */}
+                        {(graph.nodes || []).map((n) => {
+                            const isHot = hoveredId === n.id || openedId === n.id;
+                            return (
+                                <g
+                                    key={n.id}
+                                    transform={`translate(${n.x}, ${n.y})`}
+                                    role="button"
+                                    tabIndex={0}
+                                    style={{ cursor: 'pointer' }}
+                                    onMouseEnter={() => { setHoveredId(n.id); setEchoId(n.id); }}
+                                    onMouseLeave={() => setHoveredId('')}
+                                    onClick={() => focusNode(n.id)}
+                                >
+                                    <circle r={isHot ? 18 : 11} fill={n.color} fillOpacity={isHot ? 0.26 : 0.09} />
+                                    <polygon
+                                        points={n.pinned ? '0,-9 8,-3 5,8 -5,8 -8,-3' : '0,-7.5 7.5,0 0,7.5 -7.5,0'}
+                                        fill="#090716"
+                                        stroke={n.pinned ? '#FFD54F' : n.color}
+                                        strokeWidth={isHot ? 2 : 1.2}
+                                    />
+                                    <circle r={isHot ? 2.6 : 1.8} fill={n.pinned ? '#FFD54F' : n.color} />
+                                    <text
+                                        y="17"
+                                        textAnchor="middle"
+                                        fill={isHot ? '#FFFFFF' : 'rgba(235,227,214,0.78)'}
+                                        style={{ fontSize: isHot ? 9.5 : 8.2, pointerEvents: 'none' }}
                                     >
-                                        + ADD
+                                        {n.label}
+                                    </text>
+                                </g>
+                            );
+                        })}
+
+                        {/* 6 Primary Pillar Nodes */}
+                        {(graph.pillars || []).map((p) => {
+                            const isHot = hoveredId === p.id || activePillarId === p.id;
+                            return (
+                                <g
+                                    key={p.id}
+                                    transform={`translate(${p.x}, ${p.y})`}
+                                    role="button"
+                                    tabIndex={0}
+                                    style={{ cursor: 'pointer' }}
+                                    onMouseEnter={() => { setHoveredId(p.id); setEchoId(p.id); }}
+                                    onMouseLeave={() => setHoveredId('')}
+                                    onClick={() => focusNode(p.id)}
+                                >
+                                    <circle r={isHot ? 31 : 25} fill={p.color} fillOpacity={isHot ? 0.24 : 0.1} stroke={p.color} strokeWidth={isHot ? 2.2 : 1.4} />
+                                    <polygon points="0,-16 16,0 0,16 -16,0" fill="#0B081A" stroke={p.color} strokeWidth="1.2" />
+                                    <text y="4" textAnchor="middle" fill={p.color} style={{ fontSize: 11, fontWeight: 800, pointerEvents: 'none' }}>
+                                        {p.count}
+                                    </text>
+                                    <text y="40" textAnchor="middle" fill={isHot ? '#FFFFFF' : p.color} style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: '0.12em', pointerEvents: 'none' }}>
+                                        {p.label}
+                                    </text>
+                                </g>
+                            );
+                        })}
+
+                        {/* Central Ornate Soul Gem */}
+                        <SoulGemCore
+                            x={CX}
+                            y={CY}
+                            soulColor={graph.soulColor}
+                            soulAccent={graph.soulAccent}
+                            name={graph.name}
+                            mood={graph.mood}
+                            selected={openedId === 'soul_gem'}
+                            onMouseEnter={() => { setHoveredId('soul_gem'); setEchoId('soul_gem'); }}
+                            onMouseLeave={() => setHoveredId('')}
+                            onClick={() => focusNode('soul_gem')}
+                        />
+                    </g>
+                </svg>
+            </div>
+
+            <div className="gs-sg-hint">DRAG TO PAN · SCROLL / PINCH TO ZOOM · CLICK ANY SHARD</div>
+
+            {/* Camera Zoom HUD */}
+            <div className="gs-sg-zoom-hud">
+                <button type="button" className="gs-sg-circle-btn" title="Zoom In" onClick={() => zoomBy(1.2)}>+</button>
+                <span style={{ fontSize: 9.5, color: 'rgba(235,227,214,0.75)', minWidth: 38, textAlign: 'center' }}>
+                    {Math.round(cam.scale * 100)}%
+                </span>
+                <button type="button" className="gs-sg-circle-btn" title="Zoom Out" onClick={() => zoomBy(0.84)}>−</button>
+                <button type="button" className="gs-sg-circle-btn" title="Reset Camera" onClick={resetCam}>↺</button>
+            </div>
+
+            {/* Raised frosted-glass drawer for center / pillar / shard */}
+            {openedNode && (
+                <div className="gs-sg-modal-backdrop" onClick={() => setOpenedId('')}>
+                    <div
+                        className="gs-sg-raised-window"
+                        style={{ '--node-color': openedNode.color || graph.soulColor }}
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8 }}>
+                            <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: 9.5, color: 'rgba(235,227,214,0.6)', letterSpacing: '0.12em' }}>
+                                    {openedNode.kind === 'center' ? 'SOUL NEXUS' : String(openedNode.kind || 'NODE').toUpperCase()}
+                                    {openedNode.pillarId && ` // ${openedNode.pillarId.toUpperCase()}`}
+                                </div>
+                                <div style={{ fontSize: 15, fontWeight: 900, letterSpacing: '0.06em', color: openedNode.color || graph.soulColor, wordBreak: 'break-word' }}>
+                                    &gt; {openedNode.title || openedNode.label}
+                                </div>
+                            </div>
+                            <button type="button" className="gs-sg-circle-btn close" onClick={() => setOpenedId('')}>✕</button>
+                        </div>
+
+                        <div className="gs-sg-scroll" style={{ maxHeight: '58vh', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                            {/* Individual Shard Detail */}
+                            {openedNode.kind !== 'pillar' && openedNode.kind !== 'center' && (
+                                <div className="gs-sg-card" style={{ borderColor: `${openedNode.color || graph.soulColor}66` }}>
+                                    <div style={{ fontSize: 11.5, color: '#EBE3D6', whiteSpace: 'pre-wrap', lineHeight: 1.55, wordBreak: 'break-word' }}>
+                                        {openedNode.content || '(Empty entry)'}
+                                    </div>
+                                    {openedNode.keywords?.length > 0 && (
+                                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
+                                            {openedNode.keywords.map((kw) => (
+                                                <span key={kw} style={{ fontSize: 9, padding: '2px 6px', borderRadius: 99, border: '1px solid rgba(0,229,255,0.38)', color: '#00E5FF' }}>
+                                                    #{kw}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {openedNode.kind === 'memory' && (
+                                        <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                                            {onTogglePinMemory && (
+                                                <button type="button" className="gs-sg-btn" onClick={() => onTogglePinMemory(openedNode.rawId)}>
+                                                    {openedNode.pinned ? '★ UNPIN' : '☆ PIN'}
+                                                </button>
+                                            )}
+                                            {onDeleteMemory && (
+                                                <button type="button" className="gs-sg-btn danger" onClick={() => { onDeleteMemory(openedNode.rawId); setOpenedId('memories'); }}>
+                                                    DELETE
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+                                    {openedNode.kind === 'journal' && onDeleteJournal && (
+                                        <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                                            <button type="button" className="gs-sg-btn danger" onClick={() => { onDeleteJournal(openedNode.rawId); setOpenedId('journal'); }}>
+                                                DELETE
+                                            </button>
+                                        </div>
+                                    )}
+                                    {openedNode.kind === 'lore' && onDeleteLore && (
+                                        <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                                            <button type="button" className="gs-sg-btn danger" onClick={() => { onDeleteLore(openedNode.rawId); setOpenedId('lore'); }}>
+                                                DELETE
+                                            </button>
+                                        </div>
+                                    )}
+                                    <button type="button" className="gs-sg-btn ghost" style={{ marginTop: 10 }} onClick={() => setOpenedId(openedNode.pillarId || '')}>
+                                        ← BACK TO {String(openedNode.pillarId || 'PILLAR').toUpperCase()}
                                     </button>
                                 </div>
                             )}
-                            {fullMemories.length === 0 ? (
-                                <div style={{ opacity: 0.55, fontSize: 11.5, textAlign: 'center', padding: 20 }}>No memories recorded yet.</div>
-                            ) : fullMemories.map((m, idx) => {
-                                const text = typeof m === 'string' ? m : String(m?.fact || m?.text || '');
-                                const id = m?.id || `mem_${idx}`;
+
+                            {/* Resonance Links */}
+                            {resonancePeers.length > 0 && (
+                                <div className="gs-sg-card" style={{ borderColor: 'rgba(255,213,79,0.45)' }}>
+                                    <div style={{ fontSize: 9.5, fontWeight: 800, color: '#FFD54F', marginBottom: 6 }}>
+                                        &gt; RESONANCE_LINKS
+                                    </div>
+                                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                        {resonancePeers.map(({ node, keyword }) => (
+                                            <button key={node.id} type="button" className="gs-sg-btn ghost" style={{ fontSize: 9.5 }} onClick={() => focusNode(node.id)}>
+                                                {node.label} <span style={{ opacity: 0.65 }}>({keyword})</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Center Soul Gem summary */}
+                            {openedNode.kind === 'center' && (
+                                <div className="gs-sg-card">
+                                    <div style={{ fontSize: 11.5, lineHeight: 1.55, color: '#EBE3D6', whiteSpace: 'pre-wrap' }}>
+                                        {graph.center.heartPage || `${graph.name}'s Soul Gem anchors Identity, Heart, Journal, Memories, Lore, and Bond.`}
+                                    </div>
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginTop: 10 }}>
+                                        {(graph.pillars || []).map((p) => (
+                                            <button key={p.id} type="button" className="gs-sg-btn ghost" style={{ fontSize: 9.5, color: p.color, borderColor: `${p.color}55` }} onClick={() => focusNode(p.id)}>
+                                                {p.label} ({p.count})
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Pillar item list (ALL entries, zero truncation) */}
+                            {openedNode.kind === 'pillar' && (openedNode.items || []).map((item) => {
+                                const shardId = `shard_${openedNode.id}_${item.id}`;
                                 return (
-                                    <div key={id} style={{ border: '1px solid rgba(0,255,65,0.32)', borderLeft: `3px solid ${m?.pinned ? '#FFD700' : '#00FF41'}`, borderRadius: 8, padding: '10px 12px', background: 'rgba(0,255,65,0.04)' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                                            <span style={{ fontSize: 9.5, color: m?.pinned ? '#FFD700' : '#00FF41', fontWeight: 800 }}>
-                                                {m?.pinned ? '★ PINNED' : `MEMORY #${idx + 1}`}
-                                            </span>
-                                            <div style={{ display: 'flex', gap: 5 }}>
-                                                {onTogglePinMemory && m?.id && (
-                                                    <button type="button" onClick={() => onTogglePinMemory(m.id)} style={{ background: 'transparent', border: '1px solid rgba(255,215,0,0.45)', color: '#FFD700', borderRadius: 4, padding: '2px 6px', fontSize: 9, cursor: 'pointer', fontFamily: mono }}>PIN</button>
+                                    <div
+                                        key={item.id}
+                                        className="gs-sg-card"
+                                        style={{ borderColor: `${openedNode.color}48`, cursor: nodeMap.has(shardId) ? 'pointer' : 'default' }}
+                                        onClick={() => nodeMap.has(shardId) && focusNode(shardId)}
+                                    >
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                                            <span style={{ fontSize: 11, fontWeight: 800, color: openedNode.color }}>{item.title}</span>
+                                            <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
+                                                {openedNode.id === 'memories' && (
+                                                    <>
+                                                        {onTogglePinMemory && (
+                                                            <button type="button" className="gs-sg-btn ghost" style={{ padding: '2px 6px', fontSize: 10 }} onClick={() => onTogglePinMemory(item.rawId || item.id)}>
+                                                                {item.pinned ? '★' : '☆'}
+                                                            </button>
+                                                        )}
+                                                        {onDeleteMemory && (
+                                                            <button type="button" className="gs-sg-btn danger" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => onDeleteMemory(item.rawId || item.id)}>
+                                                                DEL
+                                                            </button>
+                                                        )}
+                                                    </>
                                                 )}
-                                                {onDeleteMemory && m?.id && (
-                                                    <button type="button" onClick={() => onDeleteMemory(m.id)} style={{ background: 'transparent', border: '1px solid rgba(255,51,85,0.45)', color: '#FF5577', borderRadius: 4, padding: '2px 6px', fontSize: 9, cursor: 'pointer', fontFamily: mono }}>DEL</button>
+                                                {openedNode.id === 'journal' && onDeleteJournal && (
+                                                    <button type="button" className="gs-sg-btn danger" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => onDeleteJournal(item.rawId || item.id)}>
+                                                        DEL
+                                                    </button>
+                                                )}
+                                                {openedNode.id === 'lore' && onDeleteLore && (
+                                                    <button type="button" className="gs-sg-btn danger" style={{ padding: '2px 6px', fontSize: 9 }} onClick={() => onDeleteLore(item.rawId || item.id)}>
+                                                        DEL
+                                                    </button>
                                                 )}
                                             </div>
                                         </div>
-                                        <div style={{ fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap', color: 'rgba(255,255,255,0.92)' }}>{text}</div>
+                                        <div style={{ fontSize: 10.5, color: 'rgba(235,227,214,0.82)', whiteSpace: 'pre-wrap', lineHeight: 1.48, wordBreak: 'break-word' }}>
+                                            {String(item.content || '')}
+                                        </div>
                                     </div>
                                 );
                             })}
-                        </>
-                    )}
 
-                    {activePillar === 'journal' && (
-                        <>
-                            {onAddJournal && (
-                                <div style={{ display: 'flex', gap: 6 }}>
-                                    <textarea
-                                        rows={2}
-                                        value={journalDraft}
-                                        onChange={(e) => setJournalDraft(e.target.value)}
-                                        placeholder="Ink a permanent 1st-person Journal milestone..."
-                                        style={{ flex: 1, background: '#070512', color: '#fff', border: '1px solid rgba(181,51,255,0.45)', borderRadius: 6, padding: '7px 9px', fontFamily: mono, fontSize: 11 }}
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            if (!journalDraft.trim()) return;
-                                            onAddJournal(journalDraft.trim());
-                                            setJournalDraft('');
-                                        }}
-                                        style={{ background: 'rgba(181,51,255,0.18)', border: '1px solid #B533FF', color: '#D699FF', borderRadius: 6, padding: '6px 12px', cursor: 'pointer', fontFamily: mono, fontWeight: 900, fontSize: 10.5 }}
-                                    >
-                                        + INK
-                                    </button>
-                                </div>
-                            )}
-                            {fullJournal.length === 0 ? (
-                                <div style={{ opacity: 0.55, fontSize: 11.5, textAlign: 'center', padding: 20 }}>No Journal entries inked yet.</div>
-                            ) : fullJournal.map((j, idx) => (
-                                <div key={j?.id || idx} style={{ border: '1px solid rgba(181,51,255,0.35)', borderLeft: '3px solid #B533FF', borderRadius: 8, padding: '10px 12px', background: 'rgba(181,51,255,0.06)' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                                        <span style={{ fontSize: 9.5, color: '#D699FF', fontWeight: 800 }}>{j?.title || `ENTRY #${idx + 1}`}</span>
-                                        {onDeleteJournal && j?.id && (
-                                            <button type="button" onClick={() => onDeleteJournal(j.id)} style={{ background: 'transparent', border: '1px solid rgba(255,51,85,0.45)', color: '#FF5577', borderRadius: 4, padding: '2px 6px', fontSize: 9, cursor: 'pointer', fontFamily: mono }}>DEL</button>
-                                        )}
-                                    </div>
-                                    <div style={{ fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{String(j?.content || j?.text || '')}</div>
-                                </div>
-                            ))}
-                        </>
-                    )}
-
-                    {activePillar === 'lore' && (
-                        <>
-                            {onAddLore && (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            {/* Inline Add Controls */}
+                            {activePillarId === 'memories' && onAddMemory && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                                    <textarea className="gs-sg-textarea" rows={2} placeholder="Write a full untruncated memory..." value={memText} onChange={(e) => setMemText(e.target.value)} />
                                     <div style={{ display: 'flex', gap: 6 }}>
-                                        <input value={loreKeyDraft} onChange={(e) => setLoreKeyDraft(e.target.value)} placeholder="keywords (comma-separated)..." style={{ flex: 1, background: '#070512', color: '#fff', border: '1px solid rgba(255,176,0,0.4)', borderRadius: 6, padding: '6px 9px', fontFamily: mono, fontSize: 11 }} />
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                if (!loreBodyDraft.trim()) return;
-                                                onAddLore({ keys: loreKeyDraft.split(',').map((s) => s.trim()).filter(Boolean), content: loreBodyDraft.trim() });
-                                                setLoreKeyDraft('');
-                                                setLoreBodyDraft('');
-                                            }}
-                                            style={{ background: 'rgba(255,176,0,0.16)', border: '1px solid #FFB000', color: '#FFB000', borderRadius: 6, padding: '6px 12px', cursor: 'pointer', fontFamily: mono, fontWeight: 900, fontSize: 10.5 }}
-                                        >
-                                            + LORE
-                                        </button>
+                                        <input className="gs-sg-input" placeholder="keywords (comma-separated)" value={memKeys} onChange={(e) => setMemKeys(e.target.value)} />
+                                        <button type="button" className="gs-sg-btn" style={{ flexShrink: 0 }} onClick={handleAddMemory}>+ ADD</button>
                                     </div>
-                                    <textarea rows={2} value={loreBodyDraft} onChange={(e) => setLoreBodyDraft(e.target.value)} placeholder="Lorebook entry text..." style={{ background: '#070512', color: '#fff', border: '1px solid rgba(255,176,0,0.35)', borderRadius: 6, padding: '7px 9px', fontFamily: mono, fontSize: 11 }} />
                                 </div>
                             )}
-                            {fullLore.length === 0 ? (
-                                <div style={{ opacity: 0.55, fontSize: 11.5, textAlign: 'center', padding: 20 }}>No Lorebook entries yet.</div>
-                            ) : fullLore.map((l, idx) => (
-                                <div key={l?.id || idx} style={{ border: '1px solid rgba(255,176,0,0.35)', borderLeft: '3px solid #FFB000', borderRadius: 8, padding: '10px 12px', background: 'rgba(255,176,0,0.05)' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                                        <span style={{ fontSize: 9.5, color: '#FFB000', fontWeight: 800 }}>KEYS: {(l?.keys || []).join(', ') || 'global'}</span>
-                                        {onDeleteLore && l?.id && (
-                                            <button type="button" onClick={() => onDeleteLore(l.id)} style={{ background: 'transparent', border: '1px solid rgba(255,51,85,0.45)', color: '#FF5577', borderRadius: 4, padding: '2px 6px', fontSize: 9, cursor: 'pointer', fontFamily: mono }}>DEL</button>
-                                        )}
-                                    </div>
-                                    <div style={{ fontSize: 11.5, lineHeight: 1.55, whiteSpace: 'pre-wrap' }}>{String(l?.content || '')}</div>
+                            {activePillarId === 'lore' && onAddLore && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                                    <input className="gs-sg-input" placeholder="Trigger keys (comma-separated)" value={loreKey} onChange={(e) => setLoreKey(e.target.value)} />
+                                    <textarea className="gs-sg-textarea" rows={2} placeholder="Lore context injected when triggered..." value={loreBody} onChange={(e) => setLoreBody(e.target.value)} />
+                                    <button type="button" className="gs-sg-btn" onClick={handleAddLore}>+ ADD LORE</button>
                                 </div>
-                            ))}
-                        </>
-                    )}
-
-                    {activePillar === 'meow' && (
-                        <div style={{ border: '1px solid rgba(57,255,20,0.35)', borderLeft: '3px solid #39FF14', borderRadius: 8, padding: '10px 12px', background: 'rgba(57,255,20,0.05)', fontSize: 11, lineHeight: 1.6 }}>
-                            <div style={{ color: '#39FF14', fontWeight: 900, marginBottom: 6 }}>&gt; M.E.O.W._SCHEDULE_SNAPSHOT</div>
-                            <div><b>Occupation:</b> {routine?.occupational_status || routine?.occupation || 'Not compiled yet'}</div>
-                            {waifu.liveLocation?.place && <div><b>Live Ping:</b> {waifu.liveLocation.place}</div>}
-                            {routine?.weekday && (
-                                <div style={{ marginTop: 8 }}>
-                                    {Object.entries(routine.weekday).map(([k, v]) => (
-                                        <div key={k} style={{ color: 'rgba(255,255,255,0.85)' }}>
-                                            <span style={{ color: '#39FF14' }}>{k.toUpperCase()}:</span> {v || '—'}
-                                        </div>
-                                    ))}
+                            )}
+                            {activePillarId === 'journal' && onAddJournal && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                                    <textarea className="gs-sg-textarea" rows={2} placeholder="Ink a new journal moment..." value={journalText} onChange={(e) => setJournalText(e.target.value)} />
+                                    <button type="button" className="gs-sg-btn" onClick={handleAddJournal}>+ INK JOURNAL</button>
                                 </div>
                             )}
                         </div>
-                    )}
-
-                    {activePillar === 'bond' && (
-                        <div style={{ border: '1px solid rgba(255,105,180,0.4)', borderLeft: '3px solid #FF69B4', borderRadius: 8, padding: '12px 14px', background: 'rgba(255,105,180,0.06)', fontSize: 11.5, lineHeight: 1.65 }}>
-                            <div style={{ color: '#FF69B4', fontWeight: 900, marginBottom: 6 }}>&gt; GACHASWIPE_BOND_EXTENSION (PRESERVED ON SYNC)</div>
-                            <div>Sync Score: <b>{Math.round(Number(syncScore ?? chat?.sync ?? 0))}%</b></div>
-                            <div>Spark Balance: <b>{sparkTokens}</b></div>
-                            <div>Messages Exchanged: <b>{Array.isArray(chat?.messages) ? chat.messages.length : 0}</b></div>
-                            <div>VIP Sets Unlocked: <b>{Array.isArray(waifu.vipSets) ? waifu.vipSets.length : 0}</b></div>
-                            <div style={{ fontSize: 9.5, opacity: 0.7, marginTop: 8 }}>
-                                These gamification stats travel inside opaque <code>extensions.gachaswipe</code> during SoulSync v2 — safe across GachaSwipe, GachaSwipe-Web, GachaChat &amp; Den without leaking into hangout apps!
-                            </div>
-                        </div>
-                    )}
+                    </div>
                 </div>
-            </div>
+            )}
         </div>
     );
 }

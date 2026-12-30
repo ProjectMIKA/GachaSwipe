@@ -782,7 +782,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 5.8; // ✨ v2.8.0 SOUL GEM & FOUR-APP SYNC LOCK — Soul Gem Constellation, full memories, SoulSync v2, Smart QR/Bridge, Perchance hybrid fix (bump = update auto-open law)
+const TUTORIAL_VERSION = 5.9; // ✨ v2.8.1 FULL SOUL GEM CONSTELLATION + CHAT PROFILE/SOUL DROPDOWN + AUTO-SAVED HUBS
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -4881,6 +4881,9 @@ Output strictly inside these XML tags:
     const [activeGroupProfile, setActiveGroupProfile] = useState(null); // ✨ MIKA'S FIX: View individual profiles in groups!
     const [isGroupProfileMenuOpen, setIsGroupProfileMenuOpen] = useState(false); // ✨ MIKA'S FIX: Profile dropdown!
     const [isGroupLocationMenuOpen, setIsGroupLocationMenuOpen] = useState(false); // ✨ MIKA'S FIX: Group Location tracker!
+    useEffect(() => {
+        setIsGroupProfileMenuOpen(false);
+    }, [activeChatId]);
 
     // ✨ MIKA'S PROFILE CAMERA FREEZE (v2.5.61) ✨ — while the character dossier is open the
     // cinematic canvas behind the chat freezes (src/utils/llmActivityGovernor.js,
@@ -21277,29 +21280,6 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
 
                                 {/* ✨ MIKA'S NEURAL ARCHIVE INJECTION ✨ */}
                                 <ProfileMemoryArchive waifuId={previewWaifu.id} isFriend={!!inbox[previewWaifu.id] && inbox[previewWaifu.id].status === 'friend'} />
-                                {inbox[previewWaifu.id] && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setSoulGemTargetId(previewWaifu.id)}
-                                        style={{
-                                            width: '100%',
-                                            marginTop: 10,
-                                            padding: '9px 12px',
-                                            background: 'rgba(0,255,65,0.12)',
-                                            border: '1px solid #00FF41',
-                                            borderRadius: 8,
-                                            color: '#00FF41',
-                                            fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
-                                            fontSize: 10.5,
-                                            fontWeight: 900,
-                                            letterSpacing: '0.08em',
-                                            cursor: 'pointer',
-                                            boxShadow: '0 0 12px rgba(0,255,65,0.2)',
-                                        }}
-                                    >
-                                        💎 OPEN SOUL GEM CONSTELLATION
-                                    </button>
-                                )}
 
                                 {/* ✨ MIKA'S P.U.R.R. OVERRIDE ✨ */}
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', marginTop: '16px', position: 'relative', zIndex: isTtsMenuOpen ? 50 : 1 }}>
@@ -30161,29 +30141,6 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
 
                                             {/* ✨ MIKA'S NEURAL ARCHIVE INJECTION ✨ */}
                                             <ProfileMemoryArchive waifuId={profileWaifu.id} isFriend={inbox[activeChatId]?.isGroup || inbox[activeChatId]?.status === 'friend'} />
-                                            {inbox[profileWaifu.id] && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setSoulGemTargetId(profileWaifu.id)}
-                                                    style={{
-                                                        width: '100%',
-                                                        marginTop: 10,
-                                                        padding: '9px 12px',
-                                                        background: 'rgba(0,255,65,0.12)',
-                                                        border: '1px solid #00FF41',
-                                                        borderRadius: 8,
-                                                        color: '#00FF41',
-                                                        fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
-                                                        fontSize: 10.5,
-                                                        fontWeight: 900,
-                                                        letterSpacing: '0.08em',
-                                                        cursor: 'pointer',
-                                                        boxShadow: '0 0 12px rgba(0,255,65,0.2)',
-                                                    }}
-                                                >
-                                                    💎 OPEN SOUL GEM CONSTELLATION
-                                                </button>
-                                            )}
 
                                             {/* ✨ MIKA'S P.U.R.R. OVERRIDE ✨ */}
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6, alignItems: 'flex-start', marginTop: '16px', position: 'relative', zIndex: isTtsMenuOpen ? 50 : 1 }}>
@@ -31571,34 +31528,75 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                                 </button>
                                             )}
                                             <button onClick={() => {
-                                                if (inbox[activeChatId]?.isGroup) {
-                                                    setIsGroupProfileMenuOpen(!isGroupProfileMenuOpen);
-                                                } else {
-                                                    setActiveGroupProfile(null);
-                                                    setShowMatchProfile(true);
-                                                }
-                                            }} style={{ height: '24px', background: 'rgba(0, 229, 255, 0.05)', border: '1px solid rgba(0, 229, 255, 0.1)', borderRadius: '3px', color: '#00E5FF', padding: '0 8px', cursor: 'pointer', display: 'flex', alignItems: 'center' }} title="View Profile Data">
+                                                setIsGroupProfileMenuOpen(!isGroupProfileMenuOpen);
+                                            }} style={{ height: '24px', background: isGroupProfileMenuOpen ? 'rgba(0, 229, 255, 0.16)' : 'rgba(0, 229, 255, 0.05)', border: '1px solid rgba(0, 229, 255, 0.25)', borderRadius: '3px', color: '#00E5FF', padding: '0 8px', cursor: 'pointer', display: 'flex', alignItems: 'center' }} title="Profile & Soul">
                                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                                             </button>
 
+                                            {isGroupProfileMenuOpen && !inbox[activeChatId]?.isGroup && (
+                                                <div style={{ position: 'absolute', top: '100%', right: 0, marginTop: '8px', background: 'rgba(5, 4, 10, 0.96)', border: '1px solid #00E5FF', borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px', zIndex: 1000, backdropFilter: 'blur(12px)', boxShadow: '0 8px 24px rgba(0,0,0,0.8), 0 0 15px rgba(0,229,255,0.2)', width: '150px', animation: 'expandDown 0.2s ease forwards', transformOrigin: 'top right' }}>
+                                                    <div style={{ fontSize: '9px', color: '#00E5FF', fontWeight: 'bold', letterSpacing: '0.1em', marginBottom: '2px', padding: '0 4px', textShadow: '0 0 4px rgba(0,229,255,0.5)' }}>&gt; CHARACTER</div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setIsGroupProfileMenuOpen(false);
+                                                            setActiveGroupProfile(null);
+                                                            setShowMatchProfile(true);
+                                                        }}
+                                                        style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,229,255,0.06)', border: '1px solid rgba(0,229,255,0.28)', color: '#EBE3D6', padding: '7px 8px', borderRadius: '4px', cursor: 'pointer', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', fontWeight: 'bold', textAlign: 'left', transition: 'all 0.2s' }}
+                                                        onMouseOver={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.18)'; e.currentTarget.style.borderColor = '#00E5FF'; }}
+                                                        onMouseOut={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.06)'; e.currentTarget.style.borderColor = 'rgba(0,229,255,0.28)'; }}
+                                                    >
+                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#00E5FF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+                                                        <span>Profile</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setIsGroupProfileMenuOpen(false);
+                                                            setSoulGemTargetId(activeChatId);
+                                                        }}
+                                                        style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(255,42,133,0.08)', border: '1px solid rgba(255,42,133,0.4)', color: '#FF7AD9', padding: '7px 8px', borderRadius: '4px', cursor: 'pointer', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', fontWeight: 'bold', textAlign: 'left', transition: 'all 0.2s' }}
+                                                        onMouseOver={e => { e.currentTarget.style.background = 'rgba(255,42,133,0.22)'; e.currentTarget.style.borderColor = '#FF2A85'; }}
+                                                        onMouseOut={e => { e.currentTarget.style.background = 'rgba(255,42,133,0.08)'; e.currentTarget.style.borderColor = 'rgba(255,42,133,0.4)'; }}
+                                                    >
+                                                        <span>💎</span>
+                                                        <span>Soul</span>
+                                                    </button>
+                                                </div>
+                                            )}
+
                                             {isGroupProfileMenuOpen && inbox[activeChatId]?.isGroup && (
-                                                <div style={{ position: 'absolute', top: '100%', right: 0, marginTop: '8px', background: 'rgba(5, 4, 10, 0.95)', border: '1px solid #00E5FF', borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px', zIndex: 1000, backdropFilter: 'blur(12px)', boxShadow: '0 8px 24px rgba(0,0,0,0.8), 0 0 15px rgba(0,229,255,0.2)', width: '160px', animation: 'expandDown 0.2s ease forwards', transformOrigin: 'top right' }}>
-                                                    <div style={{ fontSize: '9px', color: '#00E5FF', fontWeight: 'bold', letterSpacing: '0.1em', marginBottom: '2px', padding: '0 4px', textShadow: '0 0 4px rgba(0,229,255,0.5)' }}>&gt; VIEW_PROFILE</div>
+                                                <div style={{ position: 'absolute', top: '100%', right: 0, marginTop: '8px', background: 'rgba(5, 4, 10, 0.96)', border: '1px solid #00E5FF', borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px', zIndex: 1000, backdropFilter: 'blur(12px)', boxShadow: '0 8px 24px rgba(0,0,0,0.8), 0 0 15px rgba(0,229,255,0.2)', width: '190px', animation: 'expandDown 0.2s ease forwards', transformOrigin: 'top right' }}>
+                                                    <div style={{ fontSize: '9px', color: '#00E5FF', fontWeight: 'bold', letterSpacing: '0.1em', marginBottom: '2px', padding: '0 4px', textShadow: '0 0 4px rgba(0,229,255,0.5)' }}>&gt; PROFILE_&_SOUL</div>
                                                     {inbox[activeChatId].participants.map((p, idx) => (
-                                                        <button
-                                                            key={idx}
-                                                            onClick={() => {
-                                                                setIsGroupProfileMenuOpen(false);
-                                                                setActiveGroupProfile(p);
-                                                                setShowMatchProfile(true);
-                                                            }}
-                                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,229,255,0.05)', border: '1px solid rgba(0,229,255,0.2)', color: p.themeColor || '#EBE3D6', padding: '6px', borderRadius: '4px', cursor: 'pointer', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', fontWeight: 'bold', textAlign: 'left', transition: 'all 0.2s' }}
-                                                            onMouseOver={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.15)'; e.currentTarget.style.borderColor = p.themeColor || '#00E5FF'; }}
-                                                            onMouseOut={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.05)'; e.currentTarget.style.borderColor = 'rgba(0,229,255,0.2)'; }}
-                                                        >
-                                                            <img src={p.imageUrl} style={{ width: '20px', height: '20px', borderRadius: '50%', objectFit: 'cover', border: `1px solid ${p.themeColor || '#00E5FF'}` }} />
-                                                            <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name.split(' ')[0]}</span>
-                                                        </button>
+                                                        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setIsGroupProfileMenuOpen(false);
+                                                                    setActiveGroupProfile(p);
+                                                                    setShowMatchProfile(true);
+                                                                }}
+                                                                style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: '8px', background: 'rgba(0,229,255,0.05)', border: '1px solid rgba(0,229,255,0.2)', color: p.themeColor || '#EBE3D6', padding: '6px', borderRadius: '4px', cursor: 'pointer', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', fontWeight: 'bold', textAlign: 'left', transition: 'all 0.2s' }}
+                                                                onMouseOver={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.15)'; e.currentTarget.style.borderColor = p.themeColor || '#00E5FF'; }}
+                                                                onMouseOut={e => { e.currentTarget.style.background = 'rgba(0,229,255,0.05)'; e.currentTarget.style.borderColor = 'rgba(0,229,255,0.2)'; }}
+                                                            >
+                                                                <img src={p.imageUrl} style={{ width: '20px', height: '20px', borderRadius: '50%', objectFit: 'cover', border: `1px solid ${p.themeColor || '#00E5FF'}` }} />
+                                                                <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.name.split(' ')[0]}</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                title={`Open ${p.name}'s Soul Gem`}
+                                                                onClick={() => {
+                                                                    setIsGroupProfileMenuOpen(false);
+                                                                    setSoulGemTargetId(p.id);
+                                                                }}
+                                                                style={{ background: 'rgba(255,42,133,0.1)', border: '1px solid rgba(255,42,133,0.42)', color: '#FF7AD9', padding: '6px 7px', borderRadius: '4px', cursor: 'pointer', fontSize: '11px', lineHeight: 1 }}
+                                                            >
+                                                                💎
+                                                            </button>
+                                                        </div>
                                                     ))}
                                                 </div>
                                             )}
@@ -37005,7 +37003,6 @@ Output STRICTLY in XML format:
                 activeChatId={activeChatId}
                 inspectedChatId={profileInspectChatId}
                 onInspectChat={(cid) => setProfileInspectChatId(cid)}
-                onOpenSoulGem={(cid) => setSoulGemTargetId(cid)}
                 inbox={inbox}
                 preferences={preferences}
                 swipes={swipes}
@@ -39627,13 +39624,30 @@ Output STRICTLY in XML format:
                 <SoulGemModal
                     waifu={inbox[soulGemTargetId].waifu}
                     chat={inbox[soulGemTargetId]}
+                    matchedChats={Object.values(inbox).filter((c) => c && !c.isGroup && c.waifu)}
+                    activeChatId={soulGemTargetId}
+                    onSelectCharacter={(cid) => setSoulGemTargetId(cid)}
+                    onUpdateSoulPalette={(cid, soulColor, soulAccent) => {
+                        setInbox((prev) => {
+                            const cur = prev[cid];
+                            if (!cur?.waifu) return prev;
+                            return { ...prev, [cid]: { ...cur, waifu: { ...cur.waifu, soulColor, soulAccent } } };
+                        });
+                    }}
                     memories={inbox[soulGemTargetId]?.memories || []}
                     journal={inbox[soulGemTargetId]?.journal || []}
                     lorebook={inbox[soulGemTargetId]?.lorebook || []}
                     syncScore={inbox[soulGemTargetId]?.sync || 0}
                     sparkTokens={sparkTokens}
-                    onAddMemory={(fact) => {
-                        const entry = { id: `mem_${Date.now().toString(36)}`, fact, text: fact, pinned: false, ts: Date.now() };
+                    onAddMemory={(fact, keywords = []) => {
+                        const entry = {
+                            id: `mem_${Date.now().toString(36)}`,
+                            fact,
+                            text: fact,
+                            keywords: Array.isArray(keywords) ? keywords : [],
+                            pinned: false,
+                            ts: Date.now(),
+                        };
                         setInbox((prev) => {
                             const cur = prev[soulGemTargetId];
                             if (!cur) return prev;

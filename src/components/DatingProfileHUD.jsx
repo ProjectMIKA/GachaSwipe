@@ -101,7 +101,6 @@ export const DatingProfileHUD = ({
     onShareProfile,
     onRegenPortrait,
     onOpenMatchDossier,
-    onOpenSoulGem,
     onUpdateWaifu,
     onCompileMeow,
     onSelectPlayerTape,
@@ -1129,27 +1128,6 @@ export const DatingProfileHUD = ({
                                         >
                                             🧬 MATRIX DOSSIER
                                         </button>
-                                        {onOpenSoulGem && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onOpenSoulGem(chat.id || waifu.id)}
-                                                style={{
-                                                    gridColumn: 'span 2',
-                                                    padding: '6px',
-                                                    background: 'rgba(0, 255, 65, 0.14)',
-                                                    border: '1px solid #00ff41',
-                                                    color: '#00ff41',
-                                                    fontSize: '9px',
-                                                    fontWeight: 900,
-                                                    borderRadius: '3px',
-                                                    cursor: 'pointer',
-                                                    fontFamily: 'inherit',
-                                                    letterSpacing: '0.06em'
-                                                }}
-                                            >
-                                                💎 SOUL GEM
-                                            </button>
-                                        )}
                                     </>
                                 ) : (
                                     <>

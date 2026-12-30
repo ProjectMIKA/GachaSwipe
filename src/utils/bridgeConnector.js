@@ -261,37 +261,70 @@ export function parseSmartPairingUri(raw = '') {
     return null;
 }
 
-// ─── Saved Multi-Connection Manager (Add / Edit / Delete / Reorder) ───────────
+// ─── Saved Multi-Connection Manager (Add / Edit / Rename / Delete / Reorder) ──
 export function upsertBridgeConnection(list = [], conn = {}) {
     const safeList = Array.isArray(list) ? list.slice() : [];
-    const id = String(conn.id || `hub_${Date.now().toString(36)}`);
     const routes = (Array.isArray(conn.routes) ? conn.routes : [])
         .map((r, i) => normalizeRouteEntry(r, i))
         .filter((r) => r.url || r.host);
+    const primaryRoute = routes[0] || null;
+    const normCode = normalizePairingCode(conn.pairingCode || '') || String(conn.pairingCode || '').trim().toUpperCase();
+    const primaryKey = primaryRoute
+        ? `${String(primaryRoute.host || '').trim().toLowerCase()}:${Number(primaryRoute.port) || 0}`
+        : '';
+
+    let idx = conn.id ? safeList.findIndex((c) => c.id === conn.id) : -1;
+    if (idx < 0 && primaryKey) {
+        idx = safeList.findIndex((c) => (c.routes || []).some(
+            (r) => `${String(r.host || '').trim().toLowerCase()}:${Number(r.port) || 0}` === primaryKey,
+        ));
+    }
+    if (idx < 0 && normCode) {
+        idx = safeList.findIndex((c) => {
+            const cCode = normalizePairingCode(c.pairingCode || '') || String(c.pairingCode || '').trim().toUpperCase();
+            return cCode && cCode === normCode;
+        });
+    }
+
+    const existing = idx >= 0 ? safeList[idx] : null;
+    const id = String(existing?.id || conn.id || `hub_${Date.now().toString(36)}`);
+    const incomingName = String(conn.name || '').trim().slice(0, 48);
+    const resolvedName = (conn.preserveExistingName && existing?.name)
+        ? existing.name
+        : (incomingName || existing?.name || 'Hub');
+
     const entry = {
         id,
-        name: String(conn.name || 'Hub').trim().slice(0, 48),
-        pairingCode: normalizePairingCode(conn.pairingCode || '') || String(conn.pairingCode || '').trim().toUpperCase(),
-        mqttChannel: String(conn.mqttChannel || '').trim(),
+        name: resolvedName,
+        pairingCode: normCode || existing?.pairingCode || '',
+        mqttChannel: String(conn.mqttChannel || existing?.mqttChannel || '').trim(),
         routes,
-        lastGoodRouteId: String(conn.lastGoodRouteId || ''),
-        enabled: conn.enabled !== false,
+        lastGoodRouteId: String(conn.lastGoodRouteId || existing?.lastGoodRouteId || ''),
+        lastConnectedAt: Number(conn.lastConnectedAt || existing?.lastConnectedAt || 0),
+        enabled: conn.enabled !== undefined ? conn.enabled !== false : (existing?.enabled !== false),
         updatedAt: Date.now(),
     };
-    const idx = safeList.findIndex((c) => c.id === id);
     if (idx >= 0) {
-        // Merge routes by url/host so scanning a refreshed QR preserves custom edits
+        // Merge routes by url/host so scanning a refreshed QR or auto-saving preserves custom edits
         const mergedRoutes = [...entry.routes];
-        for (const oldR of safeList[idx].routes || []) {
+        for (const oldR of existing.routes || []) {
             if (!mergedRoutes.some((r) => r.url === oldR.url && r.type === oldR.type)) {
                 mergedRoutes.push(oldR);
             }
         }
-        safeList[idx] = { ...safeList[idx], ...entry, routes: mergedRoutes };
+        safeList[idx] = { ...existing, ...entry, routes: mergedRoutes };
     } else {
         safeList.push(entry);
     }
     return safeList;
+}
+
+export function renameBridgeConnection(list = [], connId = '', newName = '') {
+    const cleaned = String(newName || '').trim().slice(0, 48);
+    if (!connId || !cleaned) return Array.isArray(list) ? list.slice() : [];
+    return (Array.isArray(list) ? list : []).map((c) => (
+        c.id === connId ? { ...c, name: cleaned, updatedAt: Date.now() } : c
+    ));
 }
 
 export function removeBridgeConnection(list = [], connId = '') {
