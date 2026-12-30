@@ -7,6 +7,7 @@
     position: fixed;
     inset: 0;
     z-index: 99990;
+    isolation: isolate;
     width: 100%;
     height: 100vh;
     height: 100dvh;
@@ -15,6 +16,7 @@
     overflow: hidden;
     background:
         radial-gradient(ellipse at 50% 48%, rgba(0, 229, 255, 0.14) 0%, rgba(16, 8, 30, 0.96) 58%, #04030A 100%);
+    background-color: #04030A;
     color: #EBE3D6;
     font-family: ui-monospace, 'SF Mono', Menlo, monospace;
 }
@@ -46,13 +48,110 @@
     top: calc(10px + env(safe-area-inset-top, 0px));
     left: 12px;
     right: 12px;
-    z-index: 30;
+    z-index: 20;
     display: flex;
     justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+    flex-wrap: nowrap;
+    pointer-events: none;
+}
+
+.gs-sg-switcher {
+    position: relative;
+    min-width: 0;
+    flex: 0 1 auto;
+}
+
+.gs-sg-switcher-panel {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    width: min(320px, 86vw);
+    max-height: 46vh;
+    display: flex;
+    flex-direction: column;
+    padding: 8px;
+    border-radius: 12px;
+    border: 1px solid rgba(0, 229, 255, 0.38);
+    background: rgba(8, 6, 18, 0.96);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72), 0 0 18px rgba(0, 229, 255, 0.22);
+    animation: gsSgFadeIn 0.16s ease;
+}
+
+.gs-sg-switcher-input {
+    width: 100%;
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    border-radius: 8px;
+    border: 1px solid rgba(0, 229, 255, 0.32);
+    background: rgba(0, 0, 0, 0.55);
+    color: #EBE3D6;
+    font-family: inherit;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    box-sizing: border-box;
+    outline: none;
+}
+
+.gs-sg-switcher-input:focus {
+    border-color: #00E5FF;
+    box-shadow: 0 0 10px rgba(0, 229, 255, 0.28);
+}
+
+.gs-sg-switcher-list {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-right: 2px;
+}
+
+.gs-sg-switcher-row {
+    display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
-    pointer-events: none;
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #EBE3D6;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-align: left;
+    cursor: pointer;
+}
+
+.gs-sg-switcher-row:hover {
+    background: rgba(0, 229, 255, 0.12);
+}
+
+.gs-sg-switcher-row.active {
+    border-color: rgba(0, 229, 255, 0.45);
+    background: rgba(0, 229, 255, 0.16);
+    color: #00E5FF;
+}
+
+.gs-sg-switcher-row-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.gs-sg-switcher-empty {
+    padding: 10px 8px;
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    color: rgba(235, 227, 214, 0.55);
+    text-align: center;
 }
 
 .gs-sg-topbar > * {
@@ -73,8 +172,14 @@
     font-weight: 800;
     letter-spacing: 0.04em;
     cursor: pointer;
-    backdrop-filter: blur(10px);
     transition: all 0.16s ease;
+}
+
+.gs-sg-pill-name {
+    max-width: 38vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .gs-sg-pill:hover {
@@ -105,7 +210,6 @@
     font-weight: 900;
     padding: 0;
     transition: all 0.15s ease;
-    backdrop-filter: blur(8px);
 }
 
 .gs-sg-circle-btn:hover {
@@ -131,7 +235,7 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    z-index: 2;
+    z-index: 1;
     overflow: hidden;
     touch-action: none;
     user-select: none;
@@ -188,15 +292,14 @@
     position: absolute;
     bottom: calc(14px + env(safe-area-inset-bottom, 0px));
     right: 14px;
-    z-index: 12;
+    z-index: 6;
     display: flex;
     align-items: center;
     gap: 5px;
     padding: 4px 7px;
     border-radius: 999px;
-    background: rgba(8, 6, 18, 0.85);
+    background: rgba(8, 6, 18, 0.92);
     border: 1px solid rgba(0, 229, 255, 0.32);
-    backdrop-filter: blur(10px);
     box-shadow: 0 0 18px rgba(0, 0, 0, 0.65);
 }
 
@@ -204,7 +307,7 @@
     position: absolute;
     bottom: calc(18px + env(safe-area-inset-bottom, 0px));
     left: 16px;
-    z-index: 10;
+    z-index: 5;
     font-size: 9px;
     letter-spacing: 0.1em;
     color: rgba(235, 227, 214, 0.5);
@@ -215,7 +318,7 @@
 .gs-sg-modal-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 45;
+    z-index: 40;
     display: flex;
     align-items: center;
     justify-content: center;

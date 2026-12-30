@@ -57,16 +57,28 @@ function StardustCanvas({ soulColor, soulAccent }) {
             accent: i % 3 === 0,
         }));
 
+        let resizeRaf = 0;
         const resize = () => {
-            width = canvas.clientWidth || window.innerWidth;
-            height = canvas.clientHeight || window.innerHeight;
-            canvas.width = width;
-            canvas.height = height;
+            const w = canvas.clientWidth || window.innerWidth;
+            const h = canvas.clientHeight || window.innerHeight;
+            if (w === width && h === height) return;
+            width = w;
+            height = h;
+            canvas.width = w;
+            canvas.height = h;
+        };
+        const onWindowResize = () => {
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            resizeRaf = requestAnimationFrame(resize);
         };
         resize();
-        window.addEventListener('resize', resize);
+        window.addEventListener('resize', onWindowResize);
 
         const draw = (t) => {
+            if (typeof document !== 'undefined' && document.hidden) {
+                raf = requestAnimationFrame(draw);
+                return;
+            }
             ctx.clearRect(0, 0, width, height);
             for (const m of motes) {
                 if (!reduced) {
@@ -90,7 +102,8 @@ function StardustCanvas({ soulColor, soulAccent }) {
 
         return () => {
             if (raf) cancelAnimationFrame(raf);
-            window.removeEventListener('resize', resize);
+            if (resizeRaf) cancelAnimationFrame(resizeRaf);
+            window.removeEventListener('resize', onWindowResize);
         };
     }, [soulColor, soulAccent]);
 
@@ -195,6 +208,10 @@ export default function SoulGemModal({
     const [hoveredId, setHoveredId] = useState('');
     const [echoId, setEchoId] = useState('');
     const [openedId, setOpenedId] = useState('');
+    const [switcherOpen, setSwitcherOpen] = useState(false);
+    const [switcherQuery, setSwitcherQuery] = useState('');
+    const switcherRef = useRef(null);
+    const switcherInputRef = useRef(null);
     const stageRef = useRef(null);
     const [stageSize, setStageSize] = useState(() => ({
         w: typeof window !== 'undefined' ? (window.innerWidth || 1000) : 1000,
@@ -305,13 +322,32 @@ export default function SoulGemModal({
     useEffect(() => {
         const onKey = (e) => {
             if (e.key === 'Escape') {
-                if (openedId) setOpenedId('');
+                if (switcherOpen) setSwitcherOpen(false);
+                else if (openedId) setOpenedId('');
                 else onClose?.();
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [openedId, onClose]);
+    }, [openedId, onClose, switcherOpen]);
+
+    // Character-switcher dropdown: outside-click close + autofocus the filter input.
+    useEffect(() => {
+        if (!switcherOpen) return undefined;
+        const onDocPointerDown = (e) => {
+            if (switcherRef.current && !switcherRef.current.contains(e.target)) {
+                setSwitcherOpen(false);
+            }
+        };
+        document.addEventListener('pointerdown', onDocPointerDown, true);
+        const focusTimer = window.setTimeout(() => {
+            try { switcherInputRef.current?.focus(); } catch { /* ignore */ }
+        }, 30);
+        return () => {
+            document.removeEventListener('pointerdown', onDocPointerDown, true);
+            window.clearTimeout(focusTimer);
+        };
+    }, [switcherOpen]);
 
     const focusNode = useCallback((nodeId) => {
         if (suppressClickRef.current) {
@@ -525,25 +561,82 @@ export default function SoulGemModal({
 
             {/* Top floating sanctuary bar */}
             <div className="gs-sg-topbar">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', maxWidth: '72vw' }}>
-                    {Array.isArray(matchedChats) && matchedChats.length > 0 ? matchedChats.map((m) => (
-                        <button
-                            key={m.id}
-                            type="button"
-                            className={`gs-sg-pill ${m.id === targetId ? 'active' : ''}`}
-                            onClick={() => {
-                                setOpenedId('');
-                                onSelectCharacter?.(m.id);
-                            }}
-                        >
-                            <span style={{ width: 7, height: 7, borderRadius: '50%', background: m.waifu?.soulColor || '#00E5FF', boxShadow: `0 0 8px ${m.waifu?.soulColor || '#00E5FF'}` }} />
-                            {m.waifu?.name || m.id}
-                        </button>
-                    )) : (
-                        <span className="gs-sg-pill active">
-                            💎 {graph.name}
-                        </span>
-                    )}
+                <div ref={switcherRef} className="gs-sg-switcher">
+                    {(() => {
+                        const chats = Array.isArray(matchedChats) ? matchedChats : [];
+                        const activeChat = chats.find((m) => m.id === targetId) || chats[0] || null;
+                        const activeName = activeChat?.waifu?.name || graph.name;
+                        const q = switcherQuery.trim().toLowerCase();
+                        const filteredChats = q
+                            ? chats.filter((m) => String(m.waifu?.name || m.id).toLowerCase().includes(q))
+                            : chats;
+                        return (
+                            <>
+                                <button
+                                    type="button"
+                                    className="gs-sg-pill active"
+                                    title={chats.length > 1 ? 'Switch character' : undefined}
+                                    aria-expanded={chats.length > 1 ? switcherOpen : undefined}
+                                    onClick={() => {
+                                        if (chats.length <= 1) return;
+                                        setSwitcherOpen((open) => {
+                                            if (!open) setSwitcherQuery('');
+                                            return !open;
+                                        });
+                                    }}
+                                >
+                                    <span style={{ width: 7, height: 7, borderRadius: '50%', background: graph.soulColor || '#00E5FF', boxShadow: `0 0 8px ${graph.soulColor || '#00E5FF'}` }} />
+                                    <span className="gs-sg-pill-name">{activeName}</span>
+                                    {chats.length > 1 && <span aria-hidden="true">{switcherOpen ? '▴' : '▾'}</span>}
+                                </button>
+                                {switcherOpen && chats.length > 1 && (
+                                    <div className="gs-sg-switcher-panel" role="listbox" aria-label="Soul Gem characters">
+                                        <input
+                                            ref={switcherInputRef}
+                                            className="gs-sg-switcher-input"
+                                            type="text"
+                                            value={switcherQuery}
+                                            placeholder="FILTER CHARACTERS…"
+                                            onChange={(e) => setSwitcherQuery(e.target.value)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' && filteredChats.length > 0) {
+                                                    const pick = filteredChats[0];
+                                                    setSwitcherOpen(false);
+                                                    setSwitcherQuery('');
+                                                    setOpenedId('');
+                                                    onSelectCharacter?.(pick.id);
+                                                }
+                                            }}
+                                        />
+                                        <div className="gs-sg-switcher-list">
+                                            {filteredChats.map((m) => (
+                                                <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={m.id === targetId}
+                                                    className={`gs-sg-switcher-row ${m.id === targetId ? 'active' : ''}`}
+                                                    onClick={() => {
+                                                        setSwitcherOpen(false);
+                                                        setSwitcherQuery('');
+                                                        setOpenedId('');
+                                                        onSelectCharacter?.(m.id);
+                                                    }}
+                                                >
+                                                    <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: m.waifu?.soulColor || '#00E5FF', boxShadow: `0 0 8px ${m.waifu?.soulColor || '#00E5FF'}` }} />
+                                                    <span className="gs-sg-switcher-row-name">{m.waifu?.name || m.id}</span>
+                                                    {m.id === targetId && <span aria-hidden="true">💎</span>}
+                                                </button>
+                                            ))}
+                                            {filteredChats.length === 0 && (
+                                                <div className="gs-sg-switcher-empty">NO MATCHES</div>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+                            </>
+                        );
+                    })()}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
