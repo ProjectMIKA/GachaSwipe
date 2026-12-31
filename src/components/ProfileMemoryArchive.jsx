@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as Constants from '../data/constants.js';
+import { MemoryRouter } from '../utils/MemoryRouter.js';
 
 export const ProfileMemoryArchive = ({ waifuId, isFriend }) => {
         const [memories, setMemories] = useState(null);
@@ -13,10 +14,18 @@ export const ProfileMemoryArchive = ({ waifuId, isFriend }) => {
                 return;
             }
             const fetchMems = async () => {
+                try {
+                    const unified = await MemoryRouter.getAllMemories(waifuId, { maxPages: 3 });
+                    if (isActive) {
+                        setMemories(Array.isArray(unified) ? unified : []);
+                        setLoading(false);
+                    }
+                    return;
+                } catch (e) { /* fall through to direct SDK */ }
                 if (window.LaylaSDK) {
                     try {
                         const layla = new window.LaylaSDK();
-                        const mems = await layla.memories.list(waifuId, 0, 5);
+                        const mems = await layla.memories.list(waifuId, 0, 15);
                         if (isActive) {
                             setMemories(mems || []);
                             setLoading(false);
@@ -27,6 +36,9 @@ export const ProfileMemoryArchive = ({ waifuId, isFriend }) => {
                             setLoading(false);
                         }
                     }
+                } else if (isActive) {
+                    setMemories([]);
+                    setLoading(false);
                 }
             };
             fetchMems();

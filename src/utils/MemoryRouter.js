@@ -5,6 +5,62 @@
  * Crafted with love by M.I.K.A. for Master! 🐾
  */
 
+/**
+ * Canonical GachaSwipe memory format shared across all 4 apps:
+ *  - Solo:  `( Name • Physical Place ) »monologue«`
+ *  - Group: `( Speaker with Other1, Other2, User • Physical Place ) »monologue«`
+ * Idempotent if `text` already matches `( ... ) »...«`.
+ */
+export function isCanonicalMemoryFormat(text) {
+    return /^\([^)]+\)\s*»[\s\S]+«$/.test(String(text || '').trim());
+}
+
+export function formatCanonicalMemoryText({
+    charName = 'Character',
+    otherNames = [],
+    userName = 'Master',
+    location = '',
+    text = '',
+} = {}) {
+    const raw = String(text ?? '').trim();
+    if (!raw) return '';
+    if (isCanonicalMemoryFormat(raw)) return raw;
+
+    const cleanBody = raw
+        .replace(/^["'“”»]+|["'“”«]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!cleanBody) return '';
+
+    const cleanChar = String(charName || 'Character').trim() || 'Character';
+    const rawLoc = String(location || '').replace(/\s+/g, ' ').trim();
+    const locValid = rawLoc && rawLoc.toUpperCase() !== 'NONE' && rawLoc.split(/\s+/).length <= 5;
+    const cleanLoc = locValid
+        ? rawLoc.replace(/[.,;:!?]+$/, '').slice(0, 48).trim() || 'Around'
+        : 'Around';
+
+    const others = (Array.isArray(otherNames) ? otherNames : [])
+        .map((n) => String(n || '').trim())
+        .filter((n) => n && n.toLowerCase() !== cleanChar.toLowerCase());
+    const cleanUser = String(userName || 'Master').trim() || 'Master';
+
+    const header = others.length > 0
+        ? `${cleanChar} with ${others.join(', ')}, ${cleanUser} • ${cleanLoc}`
+        : `${cleanChar} • ${cleanLoc}`;
+    return `( ${header} ) »${cleanBody}«`;
+}
+
+function pickPreferredMemoryText(existingText = '', candidateText = '') {
+    const a = String(existingText || '').trim();
+    const b = String(candidateText || '').trim();
+    if (!a) return b;
+    if (!b) return a;
+    const aCanon = isCanonicalMemoryFormat(a);
+    const bCanon = isCanonicalMemoryFormat(b);
+    if (aCanon !== bCanon) return bCanon ? b : a;
+    return b.length > a.length ? b : a;
+}
+
 class MemoryRouterService {
     constructor() {
         this.layla = null;
@@ -124,40 +180,80 @@ class MemoryRouterService {
      * @param {string} sessionId
      * @param {string|null} [waifuName]
      * @param {Object} [options]
+     * @returns {Promise<{id:string, fallbackId:string, laylaId:number|null, text:string, timestamp:number}|null>}
      */
     async saveMemory(waifuId, text, sessionId, waifuName = null, options = {}) {
-        if (!text || typeof text !== 'string') return;
+        if (!text || typeof text !== 'string') return null;
         const cleanText = text.trim();
-        if (!cleanText || cleanText.toUpperCase() === 'NONE') return;
+        if (!cleanText || cleanText.toUpperCase() === 'NONE') return null;
 
-        const timestamp = Date.now();
-        const id = 'mem_' + timestamp;
+        if (this.layla && !this.initialized) {
+            await this.initialize(this.layla);
+        }
+
+        const timestamp = Number(options.timestamp) || Date.now();
+        const fallbackId = options.fallbackId || ('mem_' + timestamp + '_' + Math.random().toString(36).slice(2, 6));
         const targetLabel = waifuName || waifuId;
+        const normKey = this.normalizeMemoryText(cleanText);
+        let laylaId = null;
 
-        // 1. ALWAYS insert into the local fallback_ltm table in layla.db
-        if (this.layla?.db) {
+        // 1. ALWAYS insert into the local fallback_ltm table in layla.db (dedup-guarded)
+        if (this.layla?.db && !options.skipFallback) {
             try {
+                let existingRowId = null;
+                if (normKey) {
+                    const existingRes = await this.layla.db.executeSql(
+                        'SELECT id, summary FROM fallback_ltm WHERE waifuId = ?',
+                        [waifuId]
+                    ).catch(() => null);
+                    const rows = existingRes?.rows || [];
+                    for (const r of rows) {
+                        if (this.normalizeMemoryText(r?.summary) === normKey) {
+                            existingRowId = r.id;
+                            break;
+                        }
+                    }
+                }
+                const writeId = existingRowId || fallbackId;
                 await this.layla.db.executeSql(
                     'INSERT OR REPLACE INTO fallback_ltm (id, waifuId, summary, timestamp) VALUES (?, ?, ?, ?)',
-                    [id, waifuId, cleanText, timestamp]
+                    [writeId, waifuId, cleanText, timestamp]
                 );
             } catch (dbErr) {
                 console.error("[M.I.K.A. LTM] Fallback SQLite save failed:", dbErr);
             }
         }
 
-        // 2. Try official layla.memories.createOrUpdate() API call
-        if (this.isOfficialActive && this.layla?.memories) {
+        // 2. Try official layla.memories.createOrUpdate() API call (dedup-guarded)
+        if (this.isOfficialActive && this.layla?.memories && !options.skipLayla) {
             try {
-                await this.layla.memories.createOrUpdate([{
-                    id: 0,
-                    character_id: waifuId,
-                    session_id: sessionId,
-                    rawText: cleanText,
-                    summary: cleanText,
-                    timestamp: timestamp,
-                    knowledgeGraphJSON: null
-                }]);
+                let alreadyInLaylaId = null;
+                if (normKey && typeof this.layla.memories.list === 'function') {
+                    const recent = await this.layla.memories.list(waifuId, 0, 100).catch(() => []);
+                    for (const lm of Array.isArray(recent) ? recent : []) {
+                        if (this.normalizeMemoryText(lm?.summary || lm?.rawText || '') === normKey) {
+                            alreadyInLaylaId = Number(lm.id) > 0 ? Number(lm.id) : null;
+                            break;
+                        }
+                    }
+                }
+                if (alreadyInLaylaId) {
+                    laylaId = alreadyInLaylaId;
+                } else {
+                    const saved = await this.layla.memories.createOrUpdate([{
+                        id: 0,
+                        character_id: waifuId,
+                        session_id: sessionId || waifuId,
+                        rawText: cleanText,
+                        summary: cleanText,
+                        timestamp: timestamp,
+                        knowledgeGraphJSON: null
+                    }]);
+                    const first = Array.isArray(saved) ? saved[0] : saved;
+                    if (first && Number(first.id) > 0) {
+                        laylaId = Number(first.id);
+                    }
+                }
             } catch (apiErr) {
                 // Official engine failed; local SQLite safely holds the record
                 console.warn("[M.I.K.A. LTM] Official memory API save failed (safely stored in fallback SQLite):", apiErr);
@@ -167,6 +263,324 @@ class MemoryRouterService {
         if (!options.silent) {
             console.log(`[M.I.K.A. LTM] Memory Saved for ${targetLabel}:`, cleanText);
         }
+        return { id: fallbackId, fallbackId, laylaId, text: cleanText, timestamp };
+    }
+
+    /**
+     * Fetches ALL memories for a character from both official Layla LTM (paged)
+     * and local SQLite fallback_ltm, merging & deduplicating by normalized semantic core.
+     * @param {string} waifuId
+     * @param {Object} [options]
+     * @returns {Promise<Array<Object>>}
+     */
+    async getAllMemories(waifuId, { includeOfficial = true, includeFallback = true, pageSize = 200, maxPages = 5 } = {}) {
+        if (!waifuId) return [];
+        if (this.layla && !this.initialized) {
+            await this.initialize(this.layla);
+        }
+
+        let officialMemories = [];
+        if (includeOfficial && this.isOfficialActive && this.layla?.memories && typeof this.layla.memories.list === 'function') {
+            try {
+                let offset = 0;
+                for (let page = 0; page < maxPages; page += 1) {
+                    const chunk = await this.layla.memories.list(waifuId, offset, pageSize);
+                    const list = Array.isArray(chunk) ? chunk : [];
+                    officialMemories.push(...list);
+                    if (list.length < pageSize) break;
+                    offset += pageSize;
+                }
+            } catch (e) {
+                console.warn("[M.I.K.A. LTM] Official full memory fetch warning:", e);
+            }
+        }
+
+        let fallbackMemories = [];
+        if (includeFallback && this.layla?.db && typeof this.layla.db.executeSql === 'function') {
+            try {
+                const res = await this.layla.db.executeSql(
+                    'SELECT id, waifuId, summary, timestamp FROM fallback_ltm WHERE waifuId = ? ORDER BY timestamp DESC',
+                    [waifuId]
+                );
+                if (res?.rows && res.rows.length > 0) {
+                    fallbackMemories = res.rows.map((row) => ({
+                        id: row.id,
+                        fallbackId: row.id,
+                        character_id: row.waifuId,
+                        summary: row.summary,
+                        rawText: row.summary,
+                        timestamp: Number(row.timestamp) || 0,
+                    }));
+                }
+            } catch (dbErr) {
+                console.error("[M.I.K.A. LTM] SQLite fallback full memory query failed:", dbErr);
+            }
+        }
+
+        const byKey = new Map();
+        const mergeItem = (item, origin) => {
+            const text = String(item?.summary || item?.rawText || item?.fact || item?.text || '').trim();
+            if (!text || text.toUpperCase() === 'NONE') return;
+            const normKey = this.normalizeMemoryText(text) || text.toLowerCase();
+            const ts = Number(item?.timestamp ?? item?.ts ?? item?.createdAt ?? 0) || 0;
+            const numericId = Number(item?.id);
+            const laylaId = origin === 'layla'
+                ? (Number.isFinite(numericId) && numericId > 0 ? numericId : (Number(item?.laylaId) > 0 ? Number(item.laylaId) : null))
+                : (Number(item?.laylaId) > 0 ? Number(item.laylaId) : null);
+            const fallbackId = origin === 'sqlite'
+                ? (item?.fallbackId || item?.id || null)
+                : (item?.fallbackId || null);
+
+            const prev = byKey.get(normKey);
+            if (!prev) {
+                byKey.set(normKey, {
+                    id: fallbackId || (laylaId ? `layla_${laylaId}` : `mem_${ts || Date.now()}`),
+                    fallbackId,
+                    laylaId,
+                    character_id: item?.character_id || item?.waifuId || waifuId,
+                    summary: text,
+                    rawText: text,
+                    fact: text,
+                    text,
+                    timestamp: ts || Date.now(),
+                    ts: ts || Date.now(),
+                    createdAt: ts || Date.now(),
+                    keywords: Array.isArray(item?.keywords) ? item.keywords : [],
+                    pinned: Boolean(item?.pinned),
+                    source: origin,
+                });
+                return;
+            }
+            const bestText = pickPreferredMemoryText(prev.summary, text);
+            const bestTs = Math.max(prev.timestamp || 0, ts || 0) || Date.now();
+            const mergedLaylaId = prev.laylaId || laylaId || null;
+            const mergedFallbackId = prev.fallbackId || fallbackId || null;
+            const source = (prev.source === 'both' || (prev.source !== origin)) ? 'both' : origin;
+            byKey.set(normKey, {
+                ...prev,
+                id: mergedFallbackId || (mergedLaylaId ? `layla_${mergedLaylaId}` : prev.id),
+                fallbackId: mergedFallbackId,
+                laylaId: mergedLaylaId,
+                summary: bestText,
+                rawText: bestText,
+                fact: bestText,
+                text: bestText,
+                timestamp: bestTs,
+                ts: bestTs,
+                createdAt: bestTs,
+                source,
+            });
+        };
+
+        for (const item of officialMemories) mergeItem(item, 'layla');
+        for (const item of fallbackMemories) mergeItem(item, 'sqlite');
+
+        return [...byKey.values()].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    }
+
+    /**
+     * Two-way reconciled memory sync between official Layla LTM, SQLite fallback_ltm,
+     * and in-memory inbox/SoulSync entries. Strictly deduplicated by normalized semantic core.
+     * @param {string} waifuId
+     * @param {Array<Object>} [existingInboxMemories]
+     * @param {Object} [options]
+     * @returns {Promise<Array<Object>>}
+     */
+    async syncMemoriesForCharacter(waifuId, existingInboxMemories = [], {
+        pushLocalToLayla = true,
+        sessionId = '',
+        waifuName = '',
+    } = {}) {
+        if (!waifuId) return Array.isArray(existingInboxMemories) ? existingInboxMemories : [];
+        if (this.layla && !this.initialized) {
+            await this.initialize(this.layla);
+        }
+
+        const unified = await this.getAllMemories(waifuId);
+        const byKey = new Map();
+        for (const m of unified) {
+            const k = this.normalizeMemoryText(m.summary || m.fact || m.text) || String(m.summary || '').toLowerCase();
+            if (k) byKey.set(k, { ...m });
+        }
+
+        // Fold in existing inbox / SoulSync memories (carrying over pinned/keywords + missing items)
+        const inboxList = Array.isArray(existingInboxMemories) ? existingInboxMemories : [];
+        for (const raw of inboxList) {
+            const text = typeof raw === 'string'
+                ? raw.trim()
+                : String(raw?.fact ?? raw?.text ?? raw?.summary ?? raw?.rawText ?? '').trim();
+            if (!text || text.toUpperCase() === 'NONE') continue;
+            const k = this.normalizeMemoryText(text) || text.toLowerCase();
+            const ts = Number(raw?.ts ?? raw?.timestamp ?? raw?.createdAt ?? 0) || Date.now();
+            const prev = byKey.get(k);
+            if (!prev) {
+                byKey.set(k, {
+                    id: (raw && typeof raw === 'object' && raw.id) ? String(raw.id) : `mem_${ts}_${Math.random().toString(36).slice(2, 6)}`,
+                    fallbackId: raw?.fallbackId || null,
+                    laylaId: Number(raw?.laylaId) > 0 ? Number(raw.laylaId) : null,
+                    character_id: waifuId,
+                    summary: text,
+                    rawText: text,
+                    fact: text,
+                    text,
+                    timestamp: ts,
+                    ts,
+                    createdAt: ts,
+                    keywords: Array.isArray(raw?.keywords) ? raw.keywords : [],
+                    pinned: Boolean(raw?.pinned),
+                    source: 'inbox',
+                });
+            } else {
+                const bestText = pickPreferredMemoryText(prev.summary, text);
+                const mergedKeywords = [...new Set([...(prev.keywords || []), ...(Array.isArray(raw?.keywords) ? raw.keywords : [])])];
+                byKey.set(k, {
+                    ...prev,
+                    summary: bestText,
+                    rawText: bestText,
+                    fact: bestText,
+                    text: bestText,
+                    keywords: mergedKeywords,
+                    pinned: Boolean(prev.pinned || raw?.pinned),
+                    fallbackId: prev.fallbackId || raw?.fallbackId || null,
+                    laylaId: prev.laylaId || (Number(raw?.laylaId) > 0 ? Number(raw.laylaId) : null),
+                    timestamp: Math.max(prev.timestamp || 0, ts || 0) || Date.now(),
+                    ts: Math.max(prev.ts || 0, ts || 0) || Date.now(),
+                    createdAt: Math.max(prev.createdAt || 0, ts || 0) || Date.now(),
+                });
+            }
+        }
+
+        const reconciled = [...byKey.values()];
+
+        // 1. Backfill any missing items (Layla-only or inbox/SoulSync-only) into fallback_ltm
+        if (this.layla?.db && typeof this.layla.db.executeSql === 'function') {
+            for (const item of reconciled) {
+                if (!item.fallbackId) {
+                    const writeId = item.laylaId
+                        ? `layla_${item.laylaId}`
+                        : (String(item.id || '').startsWith('mem_') ? String(item.id) : `mem_${item.timestamp || Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+                    try {
+                        await this.layla.db.executeSql(
+                            'INSERT OR REPLACE INTO fallback_ltm (id, waifuId, summary, timestamp) VALUES (?, ?, ?, ?)',
+                            [writeId, waifuId, item.summary, item.timestamp || Date.now()]
+                        );
+                        item.fallbackId = writeId;
+                        item.source = item.laylaId ? 'both' : 'sqlite';
+                    } catch (dbErr) {
+                        console.warn("[M.I.K.A. LTM] SQLite backfill warning:", dbErr);
+                    }
+                }
+            }
+        }
+
+        // 2. Backfill any local-only items up into official Layla LTM (strictly deduped)
+        if (pushLocalToLayla && this.isOfficialActive && this.layla?.memories && typeof this.layla.memories.createOrUpdate === 'function') {
+            const missingInLayla = reconciled.filter((item) => !item.laylaId && item.summary);
+            if (missingInLayla.length > 0) {
+                const CHUNK = 25;
+                for (let i = 0; i < missingInLayla.length; i += CHUNK) {
+                    const batch = missingInLayla.slice(i, i + CHUNK);
+                    try {
+                        const saved = await this.layla.memories.createOrUpdate(batch.map((item) => ({
+                            id: 0,
+                            character_id: waifuId,
+                            session_id: sessionId || waifuId,
+                            rawText: item.summary,
+                            summary: item.summary,
+                            timestamp: item.timestamp || Date.now(),
+                            knowledgeGraphJSON: null,
+                        })));
+                        const savedList = Array.isArray(saved) ? saved : [];
+                        for (let j = 0; j < batch.length; j += 1) {
+                            const entry = savedList[j];
+                            if (entry && Number(entry.id) > 0) {
+                                batch[j].laylaId = Number(entry.id);
+                                batch[j].source = 'both';
+                            }
+                        }
+                    } catch (apiErr) {
+                        console.warn(`[M.I.K.A. LTM] Layla backfill skipped for ${waifuName || waifuId}:`, apiErr);
+                        break;
+                    }
+                }
+            }
+        }
+
+        return reconciled.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    }
+
+    /**
+     * Deletes a memory from both local SQLite fallback_ltm and official Layla LTM (when supported).
+     * Feature-detects `layla.memories.delete` (SDK 8.0.x); never throws on older hosts.
+     * @param {string} waifuId
+     * @param {Object|string|number} memoryRef
+     * @returns {Promise<{sqliteDeleted:number, laylaDeleted:number}>}
+     */
+    async deleteMemory(waifuId, memoryRef) {
+        let sqliteDeleted = 0;
+        let laylaDeleted = 0;
+        const refObj = (memoryRef && typeof memoryRef === 'object') ? memoryRef : { id: memoryRef };
+        const fallbackId = refObj.fallbackId || (typeof refObj.id === 'string' && !/^layla_\d+$/.test(refObj.id) ? refObj.id : null);
+        const rawText = String(refObj.summary || refObj.rawText || refObj.fact || refObj.text || '').trim();
+        const normKey = rawText ? this.normalizeMemoryText(rawText) : '';
+        const laylaIds = new Set();
+
+        if (Number(refObj.laylaId) > 0) laylaIds.add(Number(refObj.laylaId));
+        if (typeof refObj.id === 'number' && refObj.id > 0) laylaIds.add(refObj.id);
+        if (typeof refObj.id === 'string' && /^layla_(\d+)$/.test(refObj.id)) {
+            laylaIds.add(Number(refObj.id.slice(6)));
+        }
+
+        if (this.layla && !this.initialized) {
+            await this.initialize(this.layla);
+        }
+
+        // 1. Delete from SQLite fallback_ltm (by ID + any normalized-text duplicate rows)
+        if (this.layla?.db && typeof this.layla.db.executeSql === 'function') {
+            try {
+                if (fallbackId) {
+                    await this.layla.db.executeSql('DELETE FROM fallback_ltm WHERE id = ?', [String(fallbackId)]);
+                    sqliteDeleted += 1;
+                }
+                if (waifuId && normKey) {
+                    const res = await this.layla.db.executeSql(
+                        'SELECT id, summary FROM fallback_ltm WHERE waifuId = ?',
+                        [waifuId]
+                    );
+                    for (const row of res?.rows || []) {
+                        if (row?.id && this.normalizeMemoryText(row.summary) === normKey) {
+                            await this.layla.db.executeSql('DELETE FROM fallback_ltm WHERE id = ?', [String(row.id)]);
+                            sqliteDeleted += 1;
+                        }
+                    }
+                }
+            } catch (dbErr) {
+                console.warn("[M.I.K.A. LTM] SQLite delete warning:", dbErr);
+            }
+        }
+
+        // 2. Delete from official Layla LTM (feature-detected SDK 8.0.x)
+        if (this.isOfficialActive && typeof this.layla?.memories?.delete === 'function') {
+            try {
+                if (laylaIds.size === 0 && waifuId && normKey) {
+                    const official = await this.getAllMemories(waifuId, { includeOfficial: true, includeFallback: false });
+                    for (const m of official) {
+                        if (m?.laylaId && this.normalizeMemoryText(m.summary || m.rawText) === normKey) {
+                            laylaIds.add(Number(m.laylaId));
+                        }
+                    }
+                }
+                const ids = [...laylaIds].filter((n) => Number.isFinite(n) && n > 0);
+                if (ids.length > 0) {
+                    const deleted = await this.layla.memories.delete(ids);
+                    laylaDeleted = Array.isArray(deleted) ? deleted.length : ids.length;
+                }
+            } catch (apiErr) {
+                console.warn("[M.I.K.A. LTM] Official memory delete warning:", apiErr);
+            }
+        }
+
+        return { sqliteDeleted, laylaDeleted };
     }
 
     /**

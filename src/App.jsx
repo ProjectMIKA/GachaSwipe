@@ -33,7 +33,7 @@ import { RP_NARRATION_FIRST, RP_NARRATION_THIRD, getNarrationPersonTitle, getNar
 import { extractBracketDirectives, purgePrefixDuplicates, sanitizeLlmImageTags } from './utils/hallucinationScrubber.js';
 import { sanitizeSearchQuery, validatePulseCreatorPayload, samplePulseChassis, buildPulseOriginContext } from './utils/pulseSearch.js';
 import { getEffectiveSentiment, detectSentimentEngine } from './utils/sentimentEngine.js';
-import { MemoryRouter } from './utils/MemoryRouter.js';
+import { MemoryRouter, formatCanonicalMemoryText } from './utils/MemoryRouter.js';
 import { SCHEMAS } from './db/schema.js';
 import { checkDatabaseHealth, repairDatabaseQuick, salvageAndRebuildDatabase, safeExecuteSql } from './db/dbRecovery.js';
 import { withRetry } from './utils/bootRetry.js';
@@ -782,7 +782,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 6.0; // ✨ v2.8.2 SOUL GEM DROPDOWN SWITCHER + LAYER/GRAPHICS HARDENING
+const TUTORIAL_VERSION = 6.1; // ✨ v2.8.3 THE MEMORY BRAID — unified Layla LTM + SQLite Soul Gem sync & translucent HUD
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -892,6 +892,36 @@ function App({ webPlatform = null }) {
     const [rightHudTab, setRightHudTab] = useState('profile'); // 'profile' | 'api'
     const [profileInspectChatId, setProfileInspectChatId] = useState(null);
     const [soulGemTargetId, setSoulGemTargetId] = useState(null);
+    const lastMemSyncAtRef = useRef(new Map());
+
+    const syncInboxMemoriesForChat = useCallback(async (chatId, { force = false, pushLocalToLayla = true } = {}) => {
+        if (!chatId) return;
+        const cur = inboxRef.current?.[chatId] || stateRef.current?.inbox?.[chatId];
+        if (!cur || cur.isGroup || !cur.waifu) return;
+        const now = Date.now();
+        const prevSync = lastMemSyncAtRef.current.get(chatId) || 0;
+        if (!force && (now - prevSync) < 60_000) return;
+        lastMemSyncAtRef.current.set(chatId, now);
+        try {
+            const waifuId = cur.waifu.id || chatId;
+            const synced = await MemoryRouter.syncMemoriesForCharacter(waifuId, Array.isArray(cur.memories) ? cur.memories : [], {
+                pushLocalToLayla,
+                waifuName: cur.waifu.name || '',
+                sessionId: chatId,
+            });
+            setInbox((prev) => {
+                const latest = prev[chatId];
+                if (!latest) return prev;
+                const prevList = Array.isArray(latest.memories) ? latest.memories : [];
+                if (prevList.length === synced.length && prevList.every((m, i) => (m?.summary || m?.fact || m?.text) === (synced[i]?.summary || synced[i]?.fact || synced[i]?.text) && Boolean(m?.pinned) === Boolean(synced[i]?.pinned) && (m?.laylaId || null) === (synced[i]?.laylaId || null))) {
+                    return prev;
+                }
+                return { ...prev, [chatId]: { ...latest, memories: synced } };
+            });
+        } catch (err) {
+            console.warn('[M.I.K.A. LTM] Memory sync warning:', err);
+        }
+    }, []);
 
     // ✨ MIKA'S POLYMORPHIC DECK STATE ✨
     const [swipeMode, setSwipeMode] = useState('dating'); // 'dating' | 'music'
@@ -4448,6 +4478,18 @@ Output strictly inside these XML tags:
     const [chatArchives, setChatArchives] = useState({}); // ✨ CHAT_CTRL ARCHIVES: { [ownerChatId]: [archivedThreadRecord, ...] } ✨
     const inboxRef = useRef({});
     const activeChatIdRef = useRef(null);
+
+    // Sync unified Layla + SQLite memories immediately when Soul Gem opens or switches character
+    useEffect(() => {
+        if (!soulGemTargetId) return;
+        syncInboxMemoriesForChat(soulGemTargetId, { force: true, pushLocalToLayla: true });
+    }, [soulGemTargetId, syncInboxMemoriesForChat]);
+
+    // Throttled background sync when opening/switching to a 1-on-1 chat (picks up native Layla chat memories)
+    useEffect(() => {
+        if (!activeChatId) return;
+        syncInboxMemoriesForChat(activeChatId, { force: false, pushLocalToLayla: true });
+    }, [activeChatId, syncInboxMemoriesForChat]);
 
     // ✨ v2.5.29: GROUP QUEUE GATE + VOICE TOGGLE DERIVED STATE ✨
     const activeNeuralTier = getEffectiveNeuralLinkTier(neuralLinkMode, selectedEngine) || 'cloud';
@@ -16120,9 +16162,32 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
 
                     if (monologue) {
                         sanitizedMem = `( ${waifu.name} • ${cleanPhysicalLocation(locToUse, memLoc)} ) »${monologue}«`;
+                        let savedMem = null;
                         try {
-                            await MemoryRouter.saveMemory(waifu.id, sanitizedMem, chatId, waifu.name);
+                            savedMem = await MemoryRouter.saveMemory(waifu.id, sanitizedMem, chatId, waifu.name);
                         } catch (e) { console.error("Memory save failed", e); }
+                        setInbox((prev) => {
+                            const chat = prev[chatId];
+                            if (!chat) return prev;
+                            const normNew = MemoryRouter.normalizeMemoryText(sanitizedMem);
+                            const existing = Array.isArray(chat.memories) ? chat.memories : [];
+                            if (normNew && existing.some((m) => MemoryRouter.normalizeMemoryText(m?.fact || m?.text || m?.summary || '') === normNew)) {
+                                return prev;
+                            }
+                            const entry = {
+                                id: savedMem?.id || `mem_${Date.now().toString(36)}`,
+                                fallbackId: savedMem?.fallbackId || null,
+                                laylaId: savedMem?.laylaId || null,
+                                fact: sanitizedMem,
+                                text: sanitizedMem,
+                                summary: sanitizedMem,
+                                keywords: [],
+                                pinned: false,
+                                ts: savedMem?.timestamp || Date.now(),
+                                timestamp: savedMem?.timestamp || Date.now(),
+                            };
+                            return { ...prev, [chatId]: { ...chat, memories: [entry, ...existing] } };
+                        });
                         // ✨ COOLDOWN ARMING: only rescue saves arm the failsafe timer — normal memory
                         // turns keep their own cadence and are already spaced by the bubble-chip window.
                         if (isRescueSave) {
@@ -16147,8 +16212,9 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
                     if (!v) return;
                     const loc = (v.location && v.location.toUpperCase() !== 'NONE') ? cleanPhysicalLocation(v.location, memLoc) : memLoc;
                     const oobMem = `( ${waifu.name} • ${loc} ) »${v.memory}«`;
+                    let savedOob = null;
                     try {
-                        await MemoryRouter.saveMemory(waifu.id, oobMem, chatId, waifu.name);
+                        savedOob = await MemoryRouter.saveMemory(waifu.id, oobMem, chatId, waifu.name);
                     } catch (e) { console.error('[OOB] memory save failed', e); return; }
                     setInbox(prev => {
                         const n = { ...prev };
@@ -16162,7 +16228,22 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
                         if (idx > -1 && !msgs[idx].memory) {
                             msgs[idx] = { ...msgs[idx], memory: oobMem };
                         }
-                        n[chatId] = { ...chat, messages: msgs };
+                        const normNew = MemoryRouter.normalizeMemoryText(oobMem);
+                        const existingMems = Array.isArray(chat.memories) ? chat.memories : [];
+                        const alreadyIn = normNew && existingMems.some((m) => MemoryRouter.normalizeMemoryText(m?.fact || m?.text || m?.summary || '') === normNew);
+                        const nextMems = alreadyIn ? existingMems : [{
+                            id: savedOob?.id || `mem_${Date.now().toString(36)}`,
+                            fallbackId: savedOob?.fallbackId || null,
+                            laylaId: savedOob?.laylaId || null,
+                            fact: oobMem,
+                            text: oobMem,
+                            summary: oobMem,
+                            keywords: [],
+                            pinned: false,
+                            ts: savedOob?.timestamp || Date.now(),
+                            timestamp: savedOob?.timestamp || Date.now(),
+                        }, ...existingMems];
+                        n[chatId] = { ...chat, messages: msgs, memories: nextMems };
                         return n;
                     });
                     setTimeout(() => handleSaveSession(true, false, true, chatId), 800);
@@ -39639,19 +39720,42 @@ Output STRICTLY in XML format:
                     lorebook={inbox[soulGemTargetId]?.lorebook || []}
                     syncScore={inbox[soulGemTargetId]?.sync || 0}
                     sparkTokens={sparkTokens}
-                    onAddMemory={(fact, keywords = []) => {
-                        const entry = {
-                            id: `mem_${Date.now().toString(36)}`,
-                            fact,
+                    onAddMemory={async (fact, keywords = []) => {
+                        const targetChatId = soulGemTargetId;
+                        const curChat = inboxRef.current?.[targetChatId] || inbox[targetChatId];
+                        if (!curChat?.waifu) return;
+                        const waifuObj = curChat.waifu;
+                        const activeUserName = useLaylaPersona ? (userPersona?.name || 'Master') : (customUserProfile?.name || 'Master');
+                        const formatted = formatCanonicalMemoryText({
+                            charName: waifuObj.name,
+                            userName: activeUserName,
+                            location: waifuObj.live_location?.place || 'Around',
                             text: fact,
+                        });
+                        if (!formatted) return;
+                        const saved = await MemoryRouter.saveMemory(waifuObj.id || targetChatId, formatted, targetChatId, waifuObj.name).catch(() => null);
+                        const ts = saved?.timestamp || Date.now();
+                        const entry = {
+                            id: saved?.id || `mem_${ts.toString(36)}`,
+                            fallbackId: saved?.fallbackId || null,
+                            laylaId: saved?.laylaId || null,
+                            fact: formatted,
+                            text: formatted,
+                            summary: formatted,
                             keywords: Array.isArray(keywords) ? keywords : [],
                             pinned: false,
-                            ts: Date.now(),
+                            ts,
+                            timestamp: ts,
                         };
                         setInbox((prev) => {
-                            const cur = prev[soulGemTargetId];
+                            const cur = prev[targetChatId];
                             if (!cur) return prev;
-                            return { ...prev, [soulGemTargetId]: { ...cur, memories: [entry, ...(Array.isArray(cur.memories) ? cur.memories : [])] } };
+                            const normNew = MemoryRouter.normalizeMemoryText(formatted);
+                            const existing = Array.isArray(cur.memories) ? cur.memories : [];
+                            const nextList = normNew && existing.some((m) => MemoryRouter.normalizeMemoryText(m?.fact || m?.text || m?.summary || '') === normNew)
+                                ? existing.map((m) => (MemoryRouter.normalizeMemoryText(m?.fact || m?.text || m?.summary || '') === normNew ? { ...m, ...entry, pinned: Boolean(m?.pinned), keywords: [...new Set([...(m?.keywords || []), ...entry.keywords])] } : m))
+                                : [entry, ...existing];
+                            return { ...prev, [targetChatId]: { ...cur, memories: nextList } };
                         });
                     }}
                     onTogglePinMemory={(memId) => {
@@ -39662,10 +39766,17 @@ Output STRICTLY in XML format:
                         });
                     }}
                     onDeleteMemory={(memId) => {
+                        const targetChatId = soulGemTargetId;
+                        const curChat = inboxRef.current?.[targetChatId] || inbox[targetChatId];
+                        const memObj = (curChat?.memories || []).find((m) => m?.id === memId) || memId;
+                        const waifuId = curChat?.waifu?.id || targetChatId;
                         setInbox((prev) => {
-                            const cur = prev[soulGemTargetId];
+                            const cur = prev[targetChatId];
                             if (!cur) return prev;
-                            return { ...prev, [soulGemTargetId]: { ...cur, memories: (cur.memories || []).filter((m) => m?.id !== memId) } };
+                            return { ...prev, [targetChatId]: { ...cur, memories: (cur.memories || []).filter((m) => m?.id !== memId) } };
+                        });
+                        MemoryRouter.deleteMemory(waifuId, memObj).catch((err) => {
+                            console.warn('[M.I.K.A. LTM] Delete memory warning:', err);
                         });
                     }}
                     onAddJournal={(content) => {

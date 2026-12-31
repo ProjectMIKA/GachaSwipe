@@ -210,8 +210,10 @@ export default function SoulGemModal({
     const [openedId, setOpenedId] = useState('');
     const [switcherOpen, setSwitcherOpen] = useState(false);
     const [switcherQuery, setSwitcherQuery] = useState('');
+    const [paletteOpen, setPaletteOpen] = useState(false);
     const switcherRef = useRef(null);
     const switcherInputRef = useRef(null);
+    const paletteRef = useRef(null);
     const stageRef = useRef(null);
     const [stageSize, setStageSize] = useState(() => ({
         w: typeof window !== 'undefined' ? (window.innerWidth || 1000) : 1000,
@@ -322,14 +324,27 @@ export default function SoulGemModal({
     useEffect(() => {
         const onKey = (e) => {
             if (e.key === 'Escape') {
-                if (switcherOpen) setSwitcherOpen(false);
+                if (paletteOpen) setPaletteOpen(false);
+                else if (switcherOpen) setSwitcherOpen(false);
                 else if (openedId) setOpenedId('');
                 else onClose?.();
             }
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [openedId, onClose, switcherOpen]);
+    }, [openedId, onClose, switcherOpen, paletteOpen]);
+
+    // Palette dropdown: outside-click close.
+    useEffect(() => {
+        if (!paletteOpen) return undefined;
+        const onDocPointerDown = (e) => {
+            if (paletteRef.current && !paletteRef.current.contains(e.target)) {
+                setPaletteOpen(false);
+            }
+        };
+        document.addEventListener('pointerdown', onDocPointerDown, true);
+        return () => document.removeEventListener('pointerdown', onDocPointerDown, true);
+    }, [paletteOpen]);
 
     // Character-switcher dropdown: outside-click close + autofocus the filter input.
     useEffect(() => {
@@ -559,9 +574,23 @@ export default function SoulGemModal({
                 </div>
             )}
 
-            {/* Top floating sanctuary bar */}
-            <div className="gs-sg-topbar">
-                <div ref={switcherRef} className="gs-sg-switcher">
+            {/* Unified translucent HUD header bar */}
+            <header className="gs-sg-topbar">
+                <div className="gs-sg-hud-left">
+                    {onClose && (
+                        <button
+                            type="button"
+                            className="gs-sg-back-btn"
+                            onClick={onClose}
+                            title="Back"
+                            aria-label="Back"
+                        >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <polyline points="15 18 9 12 15 6" />
+                            </svg>
+                        </button>
+                    )}
+                    <div ref={switcherRef} className="gs-sg-switcher">
                     {(() => {
                         const chats = Array.isArray(matchedChats) ? matchedChats : [];
                         const activeChat = chats.find((m) => m.id === targetId) || chats[0] || null;
@@ -579,13 +608,14 @@ export default function SoulGemModal({
                                     aria-expanded={chats.length > 1 ? switcherOpen : undefined}
                                     onClick={() => {
                                         if (chats.length <= 1) return;
+                                        setPaletteOpen(false);
                                         setSwitcherOpen((open) => {
                                             if (!open) setSwitcherQuery('');
                                             return !open;
                                         });
                                     }}
                                 >
-                                    <span style={{ width: 7, height: 7, borderRadius: '50%', background: graph.soulColor || '#00E5FF', boxShadow: `0 0 8px ${graph.soulColor || '#00E5FF'}` }} />
+                                    <span style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: graph.soulColor || '#00E5FF', boxShadow: `0 0 8px ${graph.soulColor || '#00E5FF'}` }} />
                                     <span className="gs-sg-pill-name">{activeName}</span>
                                     {chats.length > 1 && <span aria-hidden="true">{switcherOpen ? '▴' : '▾'}</span>}
                                 </button>
@@ -637,39 +667,83 @@ export default function SoulGemModal({
                             </>
                         );
                     })()}
+                    </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 9.5, color: 'rgba(235,227,214,0.68)' }}>
+                <div className="gs-sg-hud-right">
+                    <span className="gs-sg-stats-full">
                         {graph.counts.memories} MEM · {graph.counts.journal} JRNL · {graph.counts.lore} LORE · {(graph.nodes || []).length} SHARDS
                     </span>
+                    <span className="gs-sg-stats-compact">
+                        {graph.counts.memories}M · {graph.counts.journal}J · {graph.counts.lore}L
+                    </span>
                     {onUpdateSoulPalette && (
-                        <div style={{ display: 'flex', gap: 5 }}>
-                            {GS_SOUL_GEM_PALETTES.map((pal) => (
+                        <>
+                            <div className="gs-sg-palette-inline">
+                                {GS_SOUL_GEM_PALETTES.map((pal) => (
+                                    <button
+                                        key={pal.id}
+                                        type="button"
+                                        title={pal.label}
+                                        aria-label={pal.label}
+                                        onClick={() => onUpdateSoulPalette(targetId, pal.color, pal.accent)}
+                                        className={`gs-sg-swatch ${graph.soulColor === pal.color ? 'active' : ''}`}
+                                        style={{
+                                            background: pal.color,
+                                            boxShadow: `0 0 8px ${pal.color}`,
+                                        }}
+                                    />
+                                ))}
+                            </div>
+                            <div ref={paletteRef} className="gs-sg-palette-dropdown">
                                 <button
-                                    key={pal.id}
                                     type="button"
-                                    title={pal.label}
-                                    onClick={() => onUpdateSoulPalette(targetId, pal.color, pal.accent)}
-                                    style={{
-                                        width: 13,
-                                        height: 13,
-                                        borderRadius: '50%',
-                                        border: graph.soulColor === pal.color ? '2px solid #fff' : '1px solid rgba(255,255,255,0.28)',
-                                        background: pal.color,
-                                        boxShadow: `0 0 8px ${pal.color}`,
-                                        cursor: 'pointer',
-                                        padding: 0,
+                                    className="gs-sg-palette-trigger"
+                                    title="Soul Gem Color"
+                                    aria-label="Soul Gem Color"
+                                    aria-expanded={paletteOpen}
+                                    onClick={() => {
+                                        setSwitcherOpen(false);
+                                        setPaletteOpen((open) => !open);
                                     }}
-                                />
-                            ))}
-                        </div>
+                                >
+                                    <span
+                                        className="gs-sg-swatch-dot"
+                                        style={{
+                                            background: graph.soulColor || '#00E5FF',
+                                            boxShadow: `0 0 8px ${graph.soulColor || '#00E5FF'}`,
+                                        }}
+                                    />
+                                    <span aria-hidden="true" style={{ fontSize: 9 }}>{paletteOpen ? '▴' : '▾'}</span>
+                                </button>
+                                {paletteOpen && (
+                                    <div className="gs-sg-palette-menu" role="menu" aria-label="Soul Gem palettes">
+                                        {GS_SOUL_GEM_PALETTES.map((pal) => (
+                                            <button
+                                                key={pal.id}
+                                                type="button"
+                                                role="menuitemradio"
+                                                aria-checked={graph.soulColor === pal.color}
+                                                className={`gs-sg-palette-row ${graph.soulColor === pal.color ? 'active' : ''}`}
+                                                onClick={() => {
+                                                    onUpdateSoulPalette(targetId, pal.color, pal.accent);
+                                                    setPaletteOpen(false);
+                                                }}
+                                            >
+                                                <span
+                                                    className="gs-sg-swatch-dot"
+                                                    style={{ background: pal.color, boxShadow: `0 0 8px ${pal.color}` }}
+                                                />
+                                                <span>{pal.label}</span>
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </>
                     )}
-                    <button type="button" className="gs-sg-circle-btn close" onClick={onClose} title="Close Soul Gem">
-                        ✕
-                    </button>
                 </div>
-            </div>
+            </header>
 
             {/* Interactive Pan / Wheel-Zoom / Pinch-Zoom Constellation SVG */}
             <div

@@ -39,6 +39,7 @@ import {
     reorderBridgeRoute,
     resolveComputeRoute,
 } from '../utils/bridgeConnector.js';
+import { MemoryRouter } from '../utils/MemoryRouter.js';
 
 const STORAGE_KEY = 'gachaswipe_soul_bridge_v1';
 const MONO = "ui-monospace, 'SF Mono', Menlo, monospace";
@@ -515,7 +516,22 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         setSyncStatus('> ENCRYPTING & PUSHING FULL SOULS (NO TRUNCATION)...');
         try {
             const appOrigin = isWebPlatform() ? 'gachaswipe-web' : 'gachaswipe';
-            const characters = buildRecordsFromInbox(inbox, appOrigin);
+            // Hydrate ALL characters from MemoryRouter (Layla LTM + SQLite fallback_ltm) before pushing
+            const hydratedInbox = { ...(inbox || {}) };
+            for (const [chatId, chat] of Object.entries(hydratedInbox)) {
+                if (!chat || chat.isGroup || !chat.waifu) continue;
+                try {
+                    const waifuId = chat.waifu.id || chatId;
+                    const synced = await MemoryRouter.syncMemoriesForCharacter(waifuId, chat.memories || [], {
+                        pushLocalToLayla: true,
+                        waifuName: chat.waifu.name || '',
+                        sessionId: chatId,
+                    });
+                    hydratedInbox[chatId] = { ...chat, memories: synced };
+                } catch { /* keep existing memories */ }
+            }
+            if (typeof setInbox === 'function') setInbox(hydratedInbox);
+            const characters = buildRecordsFromInbox(hydratedInbox, appOrigin);
             const bundle = buildSoulSyncBundleV2({
                 characters,
                 deviceId: cfg.deviceId,
@@ -530,7 +546,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         } finally {
             setSyncBusy(false);
         }
-    }, [cfg.syncCode, cfg.deviceId, inbox, patchCfg]);
+    }, [cfg.syncCode, cfg.deviceId, inbox, setInbox, patchCfg]);
 
     const handlePullSouls = useCallback(async () => {
         const code = normalizeSoulSyncCode(cfg.syncCode, { allowPassphrase: true });
@@ -555,9 +571,22 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
             });
             const merged = mergeSoulSyncBundlesV2(localBundle, res.bundle);
             const { nextInbox, updatedCount, addedCount } = mergeSoulBundleIntoInbox(inbox, merged);
+            // Reconcile pulled memories into SQLite fallback_ltm AND up into Layla LTM (dedup-safe)
+            for (const [chatId, chat] of Object.entries(nextInbox)) {
+                if (!chat || chat.isGroup || !chat.waifu) continue;
+                try {
+                    const waifuId = chat.waifu.id || chatId;
+                    const reconciled = await MemoryRouter.syncMemoriesForCharacter(waifuId, chat.memories || [], {
+                        pushLocalToLayla: true,
+                        waifuName: chat.waifu.name || '',
+                        sessionId: chatId,
+                    });
+                    nextInbox[chatId] = { ...chat, memories: reconciled };
+                } catch { /* keep merged memories in state */ }
+            }
             if (typeof setInbox === 'function') setInbox(nextInbox);
             patchCfg({ lastSyncAt: Date.now() });
-            setSyncStatus(`> PULL_OK — ${updatedCount} merged · ${addedCount} added (full memories preserved).`);
+            setSyncStatus(`> PULL_OK — ${updatedCount} merged · ${addedCount} added (full memories synced to LTM).`);
         } catch (err) {
             setSyncStatus(`! PULL_FAILED: ${String(err?.message || err)}`);
         } finally {
