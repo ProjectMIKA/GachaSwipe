@@ -783,7 +783,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 6.2; // ✨ v2.8.4 THE LIVE BRIDGE — built-in QR Bridge Hub & mobile compute offload
+const TUTORIAL_VERSION = 6.3; // ✨ v2.8.5 THE SYNC & BRIDGE DECK — unified SYNC & BRIDGE tab, Bridge Standby Deck & Den soul sync
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -22816,7 +22816,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                             },
                             {
                                 id: 'BRIDGE',
-                                label: bridgeSnap?.connected ? 'BRIDGE ●' : 'BRIDGE // SYNC',
+                                label: bridgeSnap?.connected ? 'SYNC & BRIDGE ●' : 'SYNC & BRIDGE',
                                 color: bridgeSnap?.connected ? '#00FF9D' : '#00E5FF',
                                 icon: (
                                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
@@ -27793,17 +27793,11 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                         </div>
                     </div>
 
-                    {/* ✨ MIKA'S CLOUD SYNC (S2) — one shared panel, both platforms ✨ */}
-                    <CloudSyncPanel
-                        execSql={(query, params) => (layla && layla.db ? layla.db.executeSql(query, params) : Promise.reject(new Error('Database bridge unavailable')))}
-                        t={t}
-                    />
-
-                    {/* ✨ v2.8.4 QUICK-JUMP TO BUILT-IN BRIDGE HUB TAB ✨ */}
+                    {/* ✨ v2.8.5 QUICK-JUMP TO UNIFIED SYNC & BRIDGE TAB (QR + SoulSync v2 + Cloud Sync) ✨ */}
                     <div className="list-item" style={{ flexDirection: 'column', alignItems: 'flex-start', border: '1px solid rgba(0, 229, 255, 0.3)', background: 'rgba(0, 229, 255, 0.05)', marginBottom: '12px', gap: '8px' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
                             <div style={{ fontWeight: 'bold', color: '#00E5FF', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", letterSpacing: '0.1em', fontSize: '11.5px' }}>
-                                &gt; LIVE_BRIDGE_&amp;_SOULSYNC_V2
+                                &gt; SYNC_&amp;_BRIDGE // QR_HUB_&amp;_CLOUD
                             </div>
                             <span style={{ fontSize: '9px', fontWeight: 800, fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", color: bridgeSnap?.connected ? '#00FF9D' : 'rgba(235,244,250,0.55)' }}>
                                 {bridgeSnap?.connected ? '● LINKED' : (webPlatform?.isWeb && bridgeSnap?.listening ? '● RELAY ON' : '○ STANDBY')}
@@ -27811,8 +27805,8 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                         </div>
                         <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", lineHeight: 1.4 }}>
                             {webPlatform?.isWeb
-                                ? '// Scan QR from GachaSwipe or GachaChat to sync memories & offload LLM / Image / TTS to your phone.'
-                                : '// Scan QR from GachaSwipe.com or VS Code Den to link your phone for sync & compute offload.'}
+                                ? '// QR Bridge Hub, Mobile Compute Offload, SoulSync v2 & Google Drive Cloud Sync now live together in SYNC & BRIDGE.'
+                                : '// Scan QR from VS Code Den or GachaSwipe.com, Bridge Deck, SoulSync v2 & Google Drive Cloud Sync now live together in SYNC & BRIDGE.'}
                         </div>
                         <button
                             className="btn btn-outline"
@@ -27827,7 +27821,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                 }
                             }}
                         >
-                            {webPlatform?.isWeb ? '📡 OPEN BRIDGE HUB & QR CODE' : '📡 OPEN BRIDGE & QR SCANNER'}
+                            📡 OPEN SYNC &amp; BRIDGE TAB
                         </button>
                     </div>
 
@@ -27966,6 +27960,12 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                 t={t}
                                 isWeb={Boolean(webPlatform?.isWeb)}
                                 showToast={showToast}
+                                cloudSyncSlot={
+                                    <CloudSyncPanel
+                                        execSql={(query, params) => (layla && layla.db ? layla.db.executeSql(query, params) : Promise.reject(new Error('Database bridge unavailable')))}
+                                        t={t}
+                                    />
+                                }
                             />
                         </div>
                     )}
@@ -28142,7 +28142,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                             <button
                                 className="header-icon-btn"
                                 onClick={() => { setActiveSettingsTab('BRIDGE'); setAppState('settings'); }}
-                                title="Bridge & Sync Hub"
+                                title="Sync & Bridge"
                                 style={{ color: bridgeSnap?.connected ? '#00FF9D' : '#00E5FF', position: 'relative' }}
                             >
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -37166,6 +37166,12 @@ Output STRICTLY in XML format:
                         t={t}
                         isWeb={Boolean(webPlatform?.isWeb)}
                         showToast={showToast}
+                        cloudSyncSlot={
+                            <CloudSyncPanel
+                                execSql={(query, params) => (layla && layla.db ? layla.db.executeSql(query, params) : Promise.reject(new Error('Database bridge unavailable')))}
+                                t={t}
+                            />
+                        }
                     />
                 </div>
             );
@@ -37311,7 +37317,7 @@ Output STRICTLY in XML format:
                                     : appState === 'tts-forge'
                                         ? 'TTS_FORGE'
                                         : rightHudTab === 'bridge'
-                                            ? 'BRIDGE_HUB'
+                                            ? 'SYNC_&_BRIDGE'
                                             : (rightHudTab === 'api' && webPlatform?.isWeb && webPlatform?.ApiMatrixComponent)
                                                 ? 'API_MATRIX'
                                                 : 'PROFILE';

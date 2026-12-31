@@ -632,7 +632,7 @@ function createWebBridgeHub() {
                     type: BRIDGE_MSG.HOST_HELLO,
                     hostName: config.hubConfig?.hubName || 'GachaSwipe.com',
                     hubKind: 'gachaswipe-web',
-                    appVersion: '2.8.4',
+                    appVersion: '2.8.5',
                     autoSync: config.autoSync !== false,
                     ts: Date.now(),
                 });
@@ -1036,7 +1036,7 @@ function createWebBridgeHub() {
             deviceId: config.deviceId,
             deviceName: 'GachaSwipe (Layla)',
             appOrigin: 'gachaswipe',
-            appVersion: '2.8.4',
+            appVersion: '2.8.5',
             scope: 'all',
             autoSync: config.autoSync !== false,
             exposeLlm: config.exposeLlm !== false,
@@ -1079,8 +1079,14 @@ function createWebBridgeHub() {
                     config = { ...config, bridgeConnections: nextConns };
                     saveBridgeConfig(config);
                 }
-                if (config.autoSync !== false && msg.autoSync !== false && hubKind === 'gachaswipe-web') {
+                if (config.autoSync !== false && msg.autoSync !== false) {
                     syncNow({ replyExpected: true }).catch(() => {});
+                }
+                return;
+            }
+            case BRIDGE_MSG.SYNC_MANIFEST: {
+                if (config.autoSync !== false && !state.syncing) {
+                    syncNow({ replyExpected: false }).catch(() => {});
                 }
                 return;
             }

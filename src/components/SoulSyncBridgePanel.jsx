@@ -50,6 +50,7 @@ import {
 } from '../utils/sync/webBridgeHub.js';
 import { MemoryRouter } from '../utils/MemoryRouter.js';
 import { QrScannerModal } from './QrScannerModal.jsx';
+import { BridgeStandbyDeck } from './BridgeStandbyDeck.jsx';
 
 const MONO = "ui-monospace, 'SF Mono', Menlo, monospace";
 
@@ -236,16 +237,17 @@ function ToggleRow({ label, desc, checked, onChange, accent = '#00E5FF' }) {
     );
 }
 
-export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, showToast = null }) {
+export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, showToast = null, cloudSyncSlot = null }) {
     const webMode = isWeb !== undefined ? Boolean(isWeb) : isWebBridgeHost();
     const [snap, setSnap] = useState(() => webBridgeHub.getSnapshot());
     const [syncBusy, setSyncBusy] = useState(false);
     const [syncStatus, setSyncStatus] = useState('');
     const [bridgeNotice, setBridgeNotice] = useState('');
     const [showQrScanner, setShowQrScanner] = useState(false);
-    const [showSoulCloud, setShowSoulCloud] = useState(false);
+    const [showBridgeDeck, setShowBridgeDeck] = useState(false);
+    const [showOffloadLanes, setShowOffloadLanes] = useState(webMode);
     const [showSavedConns, setShowSavedConns] = useState(!webMode);
-    const [showLogs, setShowLogs] = useState(true);
+    const [showLogs, setShowLogs] = useState(webMode);
     const [renamingId, setRenamingId] = useState('');
     const [renameDraft, setRenameDraft] = useState('');
     const [newConnName, setNewConnName] = useState('');
@@ -486,7 +488,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
             >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                     <div style={SECTION_TITLE_STYLE}>
-                        {webMode ? '> GACHASWIPE_WEB // BRIDGE_HUB' : '> MOBILE_BRIDGE_CLIENT'}
+                        {webMode ? '> GACHASWIPE_WEB // BRIDGE_HUB' : '> GACHASWIPE_BRIDGE_CLIENT'}
                     </div>
                     <span
                         style={{
@@ -665,10 +667,10 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
                                 boxShadow: '0 0 14px rgba(0, 255, 157, 0.2)',
                             }}
                         >
-                            📷 SCAN QR (GACHASWIPE.COM OR DEN)
+                            📷 SCAN DEN / WEB QR CODE
                         </button>
                         <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.6)', textAlign: 'center', lineHeight: 1.4 }}>
-                            Scan the QR in GachaSwipe.com → BRIDGE or VS Code Den → SYNC &amp; BRIDGE to link your phone.
+                            Scan the QR in VS Code Den or GachaSwipe.com → SYNC &amp; BRIDGE to auto-fill Host, Port &amp; Pairing Code.
                         </div>
 
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -740,10 +742,17 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
                             <button
                                 type="button"
                                 disabled={!snap.connected || snap.syncing}
-                                style={{ ...BTN_BASE, flex: 1, opacity: (!snap.connected || snap.syncing) ? 0.45 : 1 }}
+                                style={{ ...BTN_BASE, opacity: (!snap.connected || snap.syncing) ? 0.45 : 1 }}
                                 onClick={() => webBridgeHub.syncNow({ replyExpected: true })}
                             >
                                 SYNC NOW
+                            </button>
+                            <button
+                                type="button"
+                                style={VIOLET_BTN}
+                                onClick={() => setShowBridgeDeck(true)}
+                            >
+                                BRIDGE DECK
                             </button>
                         </div>
                     </>
@@ -756,38 +765,48 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
                 )}
             </div>
 
-            {/* ── COMPUTE OFFLOAD DECK (Primary on Web Hub) ────────────────── */}
-            {webMode && (
-                <div style={{ ...CARD_STYLE, borderColor: 'rgba(255, 42, 133, 0.32)' }}>
-                    <div style={{ ...SECTION_TITLE_STYLE, color: '#FF2A85' }}>
-                        &gt; COMPUTE_OFFLOAD // MOBILE_POWER
-                    </div>
-                    <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.62)', lineHeight: 1.4 }}>
-                        Route chat LLM, OOB directors, image diffusion &amp; voice to your paired phone. <b>SMART AUTO</b> uses your phone when connected and falls back to your cloud API key if it drops.
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' }}>
-                        {OFFLOAD_MODES.map((m) => {
-                            const active = offload.mode === m.id;
-                            return (
-                                <button
-                                    key={m.id}
-                                    type="button"
-                                    onClick={() => patchCfg((prev) => ({ ...prev, computeOffload: { ...prev.computeOffload, mode: m.id } }))}
-                                    style={{
-                                        ...BTN_BASE,
-                                        padding: '7px 4px',
-                                        fontSize: '9px',
-                                        borderColor: active ? '#FF2A85' : 'rgba(255,255,255,0.18)',
-                                        color: active ? '#FF2A85' : 'rgba(235,244,250,0.6)',
-                                        background: active ? 'rgba(255, 42, 133, 0.18)' : 'rgba(0,0,0,0.3)',
-                                    }}
-                                >
-                                    {m.label}
-                                </button>
-                            );
-                        })}
-                    </div>
+            {/* ── COMPUTE OFFLOAD DECK (Both Web & Mobile, like GachaChat) ── */}
+            <div style={{ ...CARD_STYLE, borderColor: 'rgba(255, 42, 133, 0.32)' }}>
+                <div style={{ ...SECTION_TITLE_STYLE, color: '#FF2A85', marginBottom: 0 }}>
+                    &gt; COMPUTE_OFFLOAD // SMART_ROUTER
+                </div>
+                <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.62)', lineHeight: 1.4 }}>
+                    {webMode
+                        ? <>Route chat LLM, OOB directors, image diffusion &amp; voice to your paired phone. <b>SMART AUTO</b> uses your phone when connected and falls back to your cloud API key if it drops.</>
+                        : <>Choose where LLM, OOB Directors, Image Diffusion &amp; Voice run when linked to a hub. <b>SMART AUTO</b> balances load cleanly and falls back locally if disconnected.</>}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' }}>
+                    {OFFLOAD_MODES.map((m) => {
+                        const active = offload.mode === m.id;
+                        return (
+                            <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => patchCfg((prev) => ({ ...prev, computeOffload: { ...prev.computeOffload, mode: m.id } }))}
+                                style={{
+                                    ...BTN_BASE,
+                                    padding: '7px 4px',
+                                    fontSize: '9px',
+                                    borderColor: active ? '#FF2A85' : 'rgba(255,255,255,0.18)',
+                                    color: active ? '#FF2A85' : 'rgba(235,244,250,0.6)',
+                                    background: active ? 'rgba(255, 42, 133, 0.18)' : 'rgba(0,0,0,0.3)',
+                                }}
+                            >
+                                {webMode ? m.label : (m.id === 'offload' ? 'OFFLOAD' : (m.id === 'cloud' ? 'THIS DEV' : 'SMART'))}
+                            </button>
+                        );
+                    })}
+                </div>
 
+                <button
+                    type="button"
+                    onClick={() => setShowOffloadLanes((v) => !v)}
+                    style={{ ...BTN_BASE, fontSize: '9px', padding: '5px 8px', textAlign: 'left', borderColor: 'rgba(255, 42, 133, 0.28)', color: 'rgba(235,244,250,0.75)', background: 'rgba(0,0,0,0.28)' }}
+                >
+                    {showOffloadLanes ? '▼ HIDE PER-LANE OVERRIDES' : '▶ PER-LANE OVERRIDES (LLM / OOB / IMAGE / TTS)'}
+                </button>
+
+                {showOffloadLanes && (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
                         {OFFLOAD_LANES.map((lane) => {
                             const val = offload.lanes?.[lane.id] || 'auto';
@@ -797,7 +816,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9px' }}>
                                         <span style={{ color: '#00E5FF', fontWeight: 700 }}>{lane.label}</span>
                                         <span style={{ color: activeRemote ? '#00FF9D' : 'rgba(235,244,250,0.48)', fontWeight: 700 }}>
-                                            {activeRemote ? '📱 PHONE' : '☁ CLOUD'}
+                                            {activeRemote ? (webMode ? '📱 PHONE' : '🖥 HUB') : (webMode ? '☁ CLOUD' : '📱 LOCAL')}
                                         </span>
                                     </div>
                                     <select
@@ -814,68 +833,68 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
                                         }}
                                         style={{ ...INPUT_STYLE, padding: '5px 6px', fontSize: '9.5px' }}
                                     >
-                                        <option value="auto">Auto</option>
-                                        <option value="bridge">Prefer Phone</option>
-                                        <option value="cloud">Cloud / API</option>
+                                        <option value="auto">Smart Auto</option>
+                                        <option value="bridge">{webMode ? 'Prefer Phone' : 'Prefer Hub'}</option>
+                                        <option value="cloud">{webMode ? 'Cloud / API' : 'This Device'}</option>
                                     </select>
                                 </div>
                             );
                         })}
                     </div>
+                )}
 
-                    {/* Preferred Phone Models (shown once paired device reports capabilities) */}
-                    {snap.connected && peer && (peer.llmEngines.length > 0 || peer.imageModels.length > 0 || peer.ttsVoices.length > 0) && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '8px' }}>
-                            <div style={{ fontSize: '9.5px', fontWeight: 700, color: '#00FF9D' }}>&gt; PREFERRED_PHONE_MODELS</div>
-                            {peer.llmEngines.length > 0 && (
-                                <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
-                                    Phone LLM Engine
-                                    <select
-                                        value={cfg.selectedMobileLlm || ''}
-                                        onChange={(e) => patchCfg({ selectedMobileLlm: e.target.value })}
-                                        style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
-                                    >
-                                        <option value="">Active on Phone (Auto)</option>
-                                        {peer.llmEngines.map((m) => (
-                                            <option key={m} value={m}>{m}</option>
-                                        ))}
-                                    </select>
-                                </label>
-                            )}
-                            {peer.imageModels.length > 0 && (
-                                <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
-                                    Phone Image Model
-                                    <select
-                                        value={cfg.selectedMobileImage || ''}
-                                        onChange={(e) => patchCfg({ selectedMobileImage: e.target.value })}
-                                        style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
-                                    >
-                                        <option value="">Active on Phone (Auto)</option>
-                                        {peer.imageModels.map((m) => (
-                                            <option key={m} value={m}>{m}</option>
-                                        ))}
-                                    </select>
-                                </label>
-                            )}
-                            {peer.ttsVoices.length > 0 && (
-                                <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
-                                    Phone TTS Voice
-                                    <select
-                                        value={cfg.selectedMobileTts || ''}
-                                        onChange={(e) => patchCfg({ selectedMobileTts: e.target.value })}
-                                        style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
-                                    >
-                                        <option value="">Default Voice (Auto)</option>
-                                        {peer.ttsVoices.map((v) => (
-                                            <option key={v.id} value={v.id}>{v.name}</option>
-                                        ))}
-                                    </select>
-                                </label>
-                            )}
-                        </div>
-                    )}
-                </div>
-            )}
+                {/* Preferred Phone Models (shown once paired device reports capabilities on Web Hub) */}
+                {webMode && snap.connected && peer && (peer.llmEngines.length > 0 || peer.imageModels.length > 0 || peer.ttsVoices.length > 0) && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '8px' }}>
+                        <div style={{ fontSize: '9.5px', fontWeight: 700, color: '#00FF9D' }}>&gt; PREFERRED_PHONE_MODELS</div>
+                        {peer.llmEngines.length > 0 && (
+                            <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
+                                Phone LLM Engine
+                                <select
+                                    value={cfg.selectedMobileLlm || ''}
+                                    onChange={(e) => patchCfg({ selectedMobileLlm: e.target.value })}
+                                    style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
+                                >
+                                    <option value="">Active on Phone (Auto)</option>
+                                    {peer.llmEngines.map((m) => (
+                                        <option key={m} value={m}>{m}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                        {peer.imageModels.length > 0 && (
+                            <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
+                                Phone Image Model
+                                <select
+                                    value={cfg.selectedMobileImage || ''}
+                                    onChange={(e) => patchCfg({ selectedMobileImage: e.target.value })}
+                                    style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
+                                >
+                                    <option value="">Active on Phone (Auto)</option>
+                                    {peer.imageModels.map((m) => (
+                                        <option key={m} value={m}>{m}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                        {peer.ttsVoices.length > 0 && (
+                            <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
+                                Phone TTS Voice
+                                <select
+                                    value={cfg.selectedMobileTts || ''}
+                                    onChange={(e) => patchCfg({ selectedMobileTts: e.target.value })}
+                                    style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
+                                >
+                                    <option value="">Default Voice (Auto)</option>
+                                    {peer.ttsVoices.map((v) => (
+                                        <option key={v.id} value={v.id}>{v.name}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        )}
+                    </div>
+                )}
+            </div>
 
             {/* ── LIVE TELEMETRY LOG ───────────────────────────────────────── */}
             <div style={CARD_STYLE}>
@@ -1016,63 +1035,74 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, sho
                 )}
             </div>
 
-            {/* ── SOULSYNC v2 (Off-Link Cloud Snapshot) ────────────────────── */}
+            {/* ── SOULSYNC v2 (Always Visible — Matches GachaChat!) ────────── */}
             <div style={CARD_STYLE}>
-                <button
-                    type="button"
-                    onClick={() => setShowSoulCloud((v) => !v)}
-                    style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#00E5FF', fontFamily: MONO, fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.08em' }}
-                >
-                    <span>{tr('soulsync_v2_title', '> SOULSYNC_V2 // OFF-LINK_CLOUD_SYNC')}</span>
-                    <span>{showSoulCloud ? '▼' : '▶'}</span>
-                </button>
-                {showSoulCloud && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                        <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.6)', lineHeight: 1.4 }}>
-                            {tr('soulsync_v2_desc', '// Non-destructive AES-256-GCM v2 snapshot across all 4 apps. Full untruncated memories + opaque gamification extensions.')}
-                        </div>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                            <input
-                                type="text"
-                                value={cfg.syncCode}
-                                onChange={(e) => patchCfg({ syncCode: e.target.value })}
-                                placeholder="SOUL-XXXX-XXXX"
-                                style={{ ...INPUT_STYLE, flex: 1 }}
-                            />
-                            <button type="button" onClick={handleGenerateSoulCode} style={VIOLET_BTN}>GEN</button>
-                            <button
-                                type="button"
-                                onClick={async () => {
-                                    if (!cfg.syncCode) return;
-                                    const ok = await copyText(cfg.syncCode);
-                                    setSyncStatus(ok ? `> COPIED ${cfg.syncCode}` : '! Copy failed.');
-                                }}
-                                style={BTN_BASE}
-                            >
-                                COPY
-                            </button>
-                        </div>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                            <button type="button" disabled={syncBusy} onClick={handlePushSouls} style={{ ...BTN_BASE, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
-                                {syncBusy ? '...' : `PUSH SOULS (${charCount})`}
-                            </button>
-                            <button type="button" disabled={syncBusy} onClick={handlePullSouls} style={{ ...PINK_BTN, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
-                                {syncBusy ? '...' : 'PULL & MERGE'}
-                            </button>
-                        </div>
-                        {syncStatus && (
-                            <div style={{ fontSize: '9.5px', color: syncStatus.startsWith('!') ? '#FF6B9D' : '#00E5FF', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                                {syncStatus}
-                            </div>
-                        )}
-                        {cfg.lastSyncAt > 0 && (
-                            <div style={{ fontSize: '9px', color: 'rgba(235,244,250,0.48)' }}>
-                                Last SoulSync: {new Date(cfg.lastSyncAt).toLocaleString()}
-                            </div>
-                        )}
+                <div style={{ ...SECTION_TITLE_STYLE, marginBottom: 0 }}>
+                    {tr('soulsync_v2_title', '> OFF_WI-FI_SOUL_CLOUD_SYNC')}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.6)', lineHeight: 1.4 }}>
+                        {tr('soulsync_v2_desc', '// Syncs character soul data ONLY (never bloated chat media). E2E AES-256-GCM v2 encrypted across all 4 apps with full untruncated memories.')}
                     </div>
-                )}
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                        <input
+                            type="text"
+                            value={cfg.syncCode}
+                            onChange={(e) => patchCfg({ syncCode: e.target.value })}
+                            placeholder="SOUL-XXXX-XXXX"
+                            style={{ ...INPUT_STYLE, flex: 1 }}
+                        />
+                        <button type="button" onClick={handleGenerateSoulCode} style={VIOLET_BTN}>GEN</button>
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                if (!cfg.syncCode) return;
+                                const ok = await copyText(cfg.syncCode);
+                                setSyncStatus(ok ? `> COPIED ${cfg.syncCode}` : '! Copy failed.');
+                            }}
+                            style={BTN_BASE}
+                        >
+                            COPY
+                        </button>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                        <button type="button" disabled={syncBusy} onClick={handlePushSouls} style={{ ...BTN_BASE, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
+                            {syncBusy ? '...' : `PUSH SOULS (${charCount})`}
+                        </button>
+                        <button type="button" disabled={syncBusy} onClick={handlePullSouls} style={{ ...PINK_BTN, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
+                            {syncBusy ? '...' : 'PULL & MERGE'}
+                        </button>
+                    </div>
+                    {syncStatus && (
+                        <div style={{ fontSize: '9.5px', color: syncStatus.startsWith('!') ? '#FF6B9D' : '#00E5FF', lineHeight: 1.4, wordBreak: 'break-word' }}>
+                            {syncStatus}
+                        </div>
+                    )}
+                    {cfg.lastSyncAt > 0 && (
+                        <div style={{ fontSize: '9px', color: 'rgba(235,244,250,0.48)' }}>
+                            Last SoulSync: {new Date(cfg.lastSyncAt).toLocaleString()}
+                        </div>
+                    )}
+                </div>
             </div>
+
+            {/* ── GOOGLE DRIVE FULL BACKUP SYNC (Slotted from App.jsx) ─────── */}
+            {cloudSyncSlot && (
+                <div style={{ width: '100%' }}>
+                    {cloudSyncSlot}
+                </div>
+            )}
+
+            {showBridgeDeck && (
+                <BridgeStandbyDeck
+                    snap={snap}
+                    cfg={cfg}
+                    onConnect={() => webBridgeHub.connectClient(null, { silent: false })}
+                    onDisconnect={() => webBridgeHub.disconnectClient()}
+                    onSyncNow={() => webBridgeHub.syncNow({ replyExpected: true })}
+                    onClose={() => setShowBridgeDeck(false)}
+                />
+            )}
 
             {showQrScanner && (
                 <QrScannerModal

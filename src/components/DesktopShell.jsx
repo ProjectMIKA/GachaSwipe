@@ -27,7 +27,7 @@ export const DesktopShell = ({
         { id: 'profile', label: '♥ PROFILE', accent: '#ff107a' },
         { id: 'session', label: '👤 MY HUB', accent: '#00e5ff' },
         { id: 'settings', label: '⚙️ SETTINGS', accent: '#b533ff' },
-        ...(showBridgeTab ? [{ id: 'bridge', label: bridgeConnected ? '📡 BRIDGE ●' : '📡 BRIDGE', accent: bridgeConnected ? '#00ff9d' : '#00e5ff' }] : []),
+        ...(showBridgeTab ? [{ id: 'bridge', label: bridgeConnected ? '📡 SYNC ●' : '📡 SYNC', accent: bridgeConnected ? '#00ff9d' : '#00e5ff', title: 'Sync & Bridge Hub' }] : []),
         ...(showApiTab ? [{ id: 'api', label: '⚡ API', accent: '#00ff9d' }] : [])
     ];
 
@@ -139,6 +139,7 @@ export const DesktopShell = ({
                             <button
                                 key={tab.id}
                                 type="button"
+                                title={tab.title || undefined}
                                 onClick={() => onSelectNavTab && onSelectNavTab(tab.id)}
                                 style={{
                                     flex: '1 1 0',
