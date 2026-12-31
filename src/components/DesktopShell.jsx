@@ -19,12 +19,15 @@ export const DesktopShell = ({
     engineBadgeLabel = 'AUTO',
     onClickEngineBadge,
     showApiTab = false,
+    showBridgeTab = true,
+    bridgeConnected = false,
     lockRightBodyScroll = false
 }) => {
     const navTabs = [
         { id: 'profile', label: '♥ PROFILE', accent: '#ff107a' },
         { id: 'session', label: '👤 MY HUB', accent: '#00e5ff' },
         { id: 'settings', label: '⚙️ SETTINGS', accent: '#b533ff' },
+        ...(showBridgeTab ? [{ id: 'bridge', label: bridgeConnected ? '📡 BRIDGE ●' : '📡 BRIDGE', accent: bridgeConnected ? '#00ff9d' : '#00e5ff' }] : []),
         ...(showApiTab ? [{ id: 'api', label: '⚡ API', accent: '#00ff9d' }] : [])
     ];
 
@@ -138,9 +141,10 @@ export const DesktopShell = ({
                                 type="button"
                                 onClick={() => onSelectNavTab && onSelectNavTab(tab.id)}
                                 style={{
-                                    flex: '1 1 auto',
-                                    padding: '7px 10px',
-                                    fontSize: '10px',
+                                    flex: '1 1 0',
+                                    minWidth: 'max-content',
+                                    padding: '6px 7px',
+                                    fontSize: '9.5px',
                                     fontFamily: 'inherit',
                                     fontWeight: 800,
                                     borderRadius: '4px',

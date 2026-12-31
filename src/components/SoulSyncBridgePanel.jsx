@@ -1,16 +1,20 @@
 /**
- * ✨ MIKA'S SOULSYNC v2 & SMART BRIDGE PANEL ✨
+ * ✨ MIKA'S LIVE BRIDGE HUB & SOULSYNC v2 PANEL ✨
  *
- * Shared UI mounted inside DATA_MANAGEMENT (App.jsx) on both GachaSwipe (Layla)
- * and GachaSwipe-Web. Provides:
- *   1. > SOULSYNC_V2 // 4-APP_SYNC (AES-256-GCM v2 over MQTT-WSS, non-destructive,
- *      FULL untruncated memories/journal/lorebook, opaque extensions.gachaswipe).
- *   2. > SMART_BRIDGE // COMPUTE_OFFLOAD (Smart Auto-Adjusting QR, Saved
- *      Multi-Connection Manager with Add/Edit/Delete/Reorder + Auto-Connect
- *      network failover, and bidirectional Smart Compute Offload toggle).
+ * Mounted as a first-class top-level tab (`📡 BRIDGE`) in DesktopShell on
+ * GachaSwipe-Web & GachaSwipe Desktop, AND inside Settings → `BRIDGE // SYNC`
+ * on both mobile and desktop!
  *
- * Persists device-local settings under localStorage (`gachaswipe_soul_bridge_v1`)
- * so zero SQLite schema migrations are required on either platform.
+ * Modes:
+ *   • Web Hub (`isWeb === true`): Den-style built-in Bridge Server running over
+ *     E2E AES-256-GCM encrypted MQTT-over-WSS. Displays an always-ready scannable
+ *     Smart QR code, pairing code, live mobile capability badges, Compute Offload
+ *     deck (LLM / OOB / Image GPU / TTS Voice → Phone vs Cloud), live telemetry
+ *     log, Saved Connections, and SoulSync v2 off-link cloud snapshots.
+ *   • Mobile Client (`isWeb === false`, Layla GachaSwipe): Prominent QR scanner
+ *     button (scans GachaSwipe.com OR VS Code Den!), expose toggles (GPU / LLM /
+ *     TTS), manual Host/Port/Code fallback, Saved Hub Connections, live telemetry
+ *     log, and SoulSync v2 cloud sync.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import qrcode from 'qrcode-generator';
@@ -19,15 +23,12 @@ import {
     normalizeSoulSyncCode,
 } from '../utils/sync/cloudSoulSync.js';
 import {
-    buildCanonicalSoulCharacterRecord,
     buildSoulSyncBundleV2,
     mergeSoulSyncBundlesV2,
-    applySoulRecordToGachaSwipeWaifu,
     pushSoulBundleMqtt,
     pullSoulBundleMqtt,
 } from '../utils/sync/soulSyncV2.js';
 import {
-    ROUTE_TYPES,
     normalizePairingCode,
     normalizeRouteEntry,
     rankRoutesForPlatform,
@@ -37,13 +38,20 @@ import {
     renameBridgeConnection,
     removeBridgeConnection,
     reorderBridgeRoute,
-    resolveComputeRoute,
 } from '../utils/bridgeConnector.js';
+import {
+    webBridgeHub,
+    isWebBridgeHost,
+    isMqttBridgeTarget,
+    buildRecordsFromInbox,
+    mergeSoulBundleIntoInbox,
+    shouldOffloadLanePure,
+    generateBridgePairingCode,
+} from '../utils/sync/webBridgeHub.js';
 import { MemoryRouter } from '../utils/MemoryRouter.js';
+import { QrScannerModal } from './QrScannerModal.jsx';
 
-const STORAGE_KEY = 'gachaswipe_soul_bridge_v1';
 const MONO = "ui-monospace, 'SF Mono', Menlo, monospace";
-const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const ROUTE_LABELS = {
     tailscale_wss: 'Tailscale HTTPS',
@@ -51,45 +59,50 @@ const ROUTE_LABELS = {
     tailscale: 'Tailscale IP',
     lan: 'Home LAN',
     localhost: 'Localhost',
-    mqtt_wss: 'MQTT-WSS',
+    mqtt_wss: 'MQTT-WSS Relay',
 };
 
-const QR_MODES = [
-    { id: 'auto', label: 'AUTO' },
-    { id: 'tailscale_wss', label: 'TS HTTPS' },
-    { id: 'tailscale', label: 'TS IP' },
-    { id: 'lan', label: 'HOME LAN' },
-    { id: 'localhost', label: 'LOCAL' },
-];
-
 const OFFLOAD_MODES = [
+    { id: 'offload', label: 'OFFLOAD TO PHONE' },
     { id: 'smart', label: 'SMART AUTO' },
-    { id: 'offload', label: 'PREFER REMOTE' },
-    { id: 'local', label: 'LOCAL ONLY' },
-    { id: 'cloud', label: 'CLOUD' },
+    { id: 'cloud', label: 'CLOUD ONLY' },
 ];
 
 const OFFLOAD_LANES = [
-    { id: 'llm', label: 'LLM' },
+    { id: 'llm', label: 'CHAT LLM' },
     { id: 'oob', label: 'OOB' },
-    { id: 'image', label: 'IMAGE' },
-    { id: 'tts', label: 'TTS' },
+    { id: 'image', label: 'IMAGE GPU' },
+    { id: 'tts', label: 'TTS VOICE' },
 ];
 
+const SECTION_TITLE_STYLE = {
+    fontWeight: 'bold',
+    fontFamily: MONO,
+    letterSpacing: '0.1em',
+    fontSize: '11px',
+    marginBottom: '6px',
+    color: '#00E5FF',
+};
+
 const CARD_STYLE = {
+    width: '100%',
+    display: 'flex',
     flexDirection: 'column',
-    alignItems: 'flex-start',
-    border: '1px solid rgba(0, 229, 255, 0.25)',
-    background: 'rgba(6, 10, 20, 0.55)',
-    marginBottom: '12px',
+    alignItems: 'stretch',
+    border: '1px solid rgba(0, 229, 255, 0.28)',
+    background: 'rgba(6, 10, 20, 0.72)',
+    borderRadius: '8px',
+    padding: '12px',
     gap: '10px',
+    boxSizing: 'border-box',
+    fontFamily: MONO,
 };
 
 const INPUT_STYLE = {
     width: '100%',
     padding: '8px 10px',
-    background: 'rgba(0, 0, 0, 0.45)',
-    border: '1px solid rgba(0, 229, 255, 0.3)',
+    background: 'rgba(0, 0, 0, 0.5)',
+    border: '1px solid rgba(0, 229, 255, 0.32)',
     borderRadius: '4px',
     color: '#EBE3D6',
     fontFamily: MONO,
@@ -107,126 +120,36 @@ const BTN_BASE = {
     cursor: 'pointer',
     border: '1px solid rgba(0, 229, 255, 0.45)',
     color: '#00E5FF',
-    background: 'rgba(0, 229, 255, 0.08)',
+    background: 'rgba(0, 229, 255, 0.1)',
+};
+
+const GREEN_BTN = {
+    ...BTN_BASE,
+    borderColor: 'rgba(0, 255, 157, 0.55)',
+    color: '#00FF9D',
+    background: 'rgba(0, 255, 157, 0.12)',
 };
 
 const PINK_BTN = {
     ...BTN_BASE,
     borderColor: 'rgba(255, 42, 133, 0.5)',
     color: '#FF2A85',
-    background: 'rgba(255, 42, 133, 0.08)',
+    background: 'rgba(255, 42, 133, 0.1)',
 };
 
 const VIOLET_BTN = {
     ...BTN_BASE,
     borderColor: 'rgba(181, 51, 255, 0.5)',
     color: '#D580FF',
-    background: 'rgba(181, 51, 255, 0.1)',
+    background: 'rgba(181, 51, 255, 0.12)',
 };
-
-function generateHubPairingCode() {
-    const bytes = new Uint8Array(8);
-    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-        crypto.getRandomValues(bytes);
-    } else {
-        for (let i = 0; i < 8; i += 1) bytes[i] = Math.floor(Math.random() * 256);
-    }
-    let body = '';
-    for (let i = 0; i < 8; i += 1) body += PAIRING_ALPHABET[bytes[i] % PAIRING_ALPHABET.length];
-    return `DEN-${body.slice(0, 4)}-${body.slice(4, 8)}`;
-}
-
-function isWebPlatform() {
-    try {
-        if (typeof window === 'undefined') return false;
-        const h = String(window.location?.hostname || '').toLowerCase();
-        return h === 'gachaswipe.com' || h.endsWith('.gachaswipe.com') || h.endsWith('.vercel.app') || Boolean(window.__GACHASWIPE_WEB__);
-    } catch {
-        return false;
-    }
-}
-
-function detectIsHttps() {
-    try {
-        return typeof window !== 'undefined' && window.location?.protocol === 'https:';
-    } catch {
-        return false;
-    }
-}
-
-function createDefaultState() {
-    const rand = Math.random().toString(36).slice(2, 8);
-    return {
-        syncCode: '',
-        deviceId: `gs_${Date.now().toString(36)}_${rand}`,
-        lastSyncAt: 0,
-        qrNetworkMode: 'auto',
-        computeOffload: {
-            mode: 'smart',
-            preferredPeerId: '',
-            lanes: { llm: 'auto', oob: 'auto', image: 'auto', tts: 'auto' },
-        },
-        bridgeConnections: [],
-        hubConfig: {
-            hubId: `hub_${rand}`,
-            hubName: isWebPlatform() ? 'GachaSwipe-Web' : 'GachaSwipe Mobile',
-            pairingCode: generateHubPairingCode(),
-            mqttChannel: '',
-            routes: [
-                normalizeRouteEntry({ type: 'localhost', host: '127.0.0.1', port: 8794, label: 'Localhost' }, 0),
-            ],
-        },
-    };
-}
-
-function loadState() {
-    const fallback = createDefaultState();
-    try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return fallback;
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object') return fallback;
-        return {
-            ...fallback,
-            ...parsed,
-            computeOffload: {
-                ...fallback.computeOffload,
-                ...(parsed.computeOffload || {}),
-                lanes: {
-                    ...fallback.computeOffload.lanes,
-                    ...(parsed.computeOffload?.lanes || {}),
-                },
-            },
-            bridgeConnections: Array.isArray(parsed.bridgeConnections) ? parsed.bridgeConnections : [],
-            hubConfig: {
-                ...fallback.hubConfig,
-                ...(parsed.hubConfig || {}),
-                routes: Array.isArray(parsed.hubConfig?.routes) && parsed.hubConfig.routes.length > 0
-                    ? parsed.hubConfig.routes
-                    : fallback.hubConfig.routes,
-            },
-        };
-    } catch {
-        return fallback;
-    }
-}
-
-function saveState(next) {
-    try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-        // Storage quota / restricted context — keep working in memory.
-    }
-}
 
 function copyText(text) {
     try {
         if (navigator?.clipboard?.writeText) {
             return navigator.clipboard.writeText(text).then(() => true).catch(() => false);
         }
-    } catch {
-        // Fallback below
-    }
+    } catch { /* fallback below */ }
     try {
         const el = document.createElement('textarea');
         el.value = text;
@@ -242,23 +165,7 @@ function copyText(text) {
     }
 }
 
-function routeToHealthUrl(route) {
-    if (!route || route.type === 'mqtt_wss') return '';
-    const raw = String(route.url || '').trim();
-    if (raw) {
-        if (/^wss:\/\//i.test(raw)) return `${raw.replace(/^wss:\/\//i, 'https://').replace(/\/+$/, '')}/health`;
-        if (/^ws:\/\//i.test(raw)) return `${raw.replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '')}/health`;
-        if (/^https?:\/\//i.test(raw)) return `${raw.replace(/\/+$/, '')}/health`;
-    }
-    const host = String(route.host || '').trim();
-    if (!host) return '';
-    const port = Number(route.port) || (route.type === 'tailscale_wss' || route.type === 'custom_wss' ? 443 : 8794);
-    const scheme = (route.type === 'tailscale_wss' || route.type === 'custom_wss') ? 'https' : 'http';
-    const portPart = (scheme === 'https' && port === 443) || (scheme === 'http' && port === 80) ? '' : `:${port}`;
-    return `${scheme}://${host}${portPart}/health`;
-}
-
-function buildQrMatrix(text) {
+function buildQrSvgData(text) {
     const payload = String(text || '').trim();
     if (!payload) return null;
     try {
@@ -278,228 +185,190 @@ function buildQrMatrix(text) {
     }
 }
 
-function buildRecordsFromInbox(inbox = {}, appOrigin = 'gachaswipe') {
-    const records = [];
-    for (const [chatId, chat] of Object.entries(inbox || {})) {
-        if (!chat || chat.isGroup || !chat.waifu) continue;
-        const gachaswipeExt = {
-            chatId,
-            sync: chat.sync ?? 0,
-            bond: chat.bond ?? chat.waifu?.bond,
-            vipUnlocked: chat.vipUnlocked ?? chat.waifu?.vipUnlocked,
-            paws: chat.paws ?? chat.waifu?.paws,
-            heat: chat.heat ?? chat.waifu?.heat,
-            sparks: chat.sparks ?? chat.waifu?.sparks,
-            isSSR: chat.waifu?.isSSR,
-            sparkCost: chat.waifu?.sparkCost,
-            syncScore: chat.sync ?? chat.waifu?.syncScore,
-            vipSets: chat.waifu?.vipSets,
-            pawsStats: chat.waifu?.pawsStats,
-            affection: chat.affection ?? chat.waifu?.affection,
-            relationshipTier: chat.relationshipTier ?? chat.waifu?.relationshipTier,
-            archetype: chat.waifu?.archetype,
-        };
-        const cleanExt = {};
-        for (const [k, v] of Object.entries(gachaswipeExt)) {
-            if (v !== undefined) cleanExt[k] = v;
-        }
-        records.push(buildCanonicalSoulCharacterRecord({
-            character: { ...chat.waifu, id: chat.waifu.id || chatId },
-            memories: Array.isArray(chat.memories) ? chat.memories : [],
-            dimEchoes: Array.isArray(chat.dimEchoes) ? chat.dimEchoes : [],
-            journal: Array.isArray(chat.journal) ? chat.journal : [],
-            lorebook: Array.isArray(chat.lorebook) ? chat.lorebook : [],
-            appOrigin,
-            gachaswipeExt: cleanExt,
-        }));
-    }
-    return records;
+function ToggleRow({ label, desc, checked, onChange, accent = '#00E5FF' }) {
+    return (
+        <label
+            style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                cursor: 'pointer',
+                padding: '4px 0',
+            }}
+        >
+            <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#EBE3D6' }}>{label}</div>
+                {desc && <div style={{ fontSize: '9px', color: 'rgba(235,244,250,0.55)', lineHeight: 1.35, marginTop: '2px' }}>{desc}</div>}
+            </div>
+            <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(checked)}
+                onClick={() => onChange?.(!checked)}
+                style={{
+                    flexShrink: 0,
+                    width: '38px',
+                    height: '20px',
+                    borderRadius: '10px',
+                    border: `1px solid ${checked ? accent : 'rgba(255,255,255,0.2)'}`,
+                    background: checked ? `${accent}33` : 'rgba(0,0,0,0.45)',
+                    position: 'relative',
+                    cursor: 'pointer',
+                    padding: 0,
+                }}
+            >
+                <span
+                    style={{
+                        position: 'absolute',
+                        top: '2px',
+                        left: checked ? '19px' : '2px',
+                        width: '14px',
+                        height: '14px',
+                        borderRadius: '50%',
+                        background: checked ? accent : 'rgba(255,255,255,0.45)',
+                        boxShadow: checked ? `0 0 8px ${accent}` : 'none',
+                        transition: 'left 0.16s ease',
+                    }}
+                />
+            </button>
+        </label>
+    );
 }
 
-function mergeSoulBundleIntoInbox(prevInbox = {}, mergedBundle = {}) {
-    const next = { ...(prevInbox || {}) };
-    const chars = mergedBundle?.characters || {};
-    let updatedCount = 0;
-    let addedCount = 0;
-
-    for (const [canonicalId, record] of Object.entries(chars)) {
-        if (!record || typeof record !== 'object') continue;
-        const recName = String(record.identity?.name || '').trim().toLowerCase();
-        const existingKey = Object.keys(next).find((k) => {
-            const c = next[k];
-            if (!c || c.isGroup || !c.waifu) return false;
-            if (k === record.sourceId || k === canonicalId || c.waifu.id === record.sourceId) return true;
-            if (record.extensions?.gachaswipe?.chatId && k === record.extensions.gachaswipe.chatId) return true;
-            return recName && String(c.waifu.name || '').trim().toLowerCase() === recName;
-        });
-
-        const gsExt = record.extensions?.gachaswipe || {};
-        if (existingKey) {
-            const cur = next[existingKey];
-            const mergedWaifu = applySoulRecordToGachaSwipeWaifu(cur.waifu || {}, record);
-            next[existingKey] = {
-                ...cur,
-                waifu: mergedWaifu,
-                memories: Array.isArray(record.memories) ? record.memories : (cur.memories || []),
-                dimEchoes: Array.isArray(record.dimEchoes) ? record.dimEchoes : (cur.dimEchoes || []),
-                journal: Array.isArray(record.journal) ? record.journal : (cur.journal || []),
-                lorebook: Array.isArray(record.lorebook) ? record.lorebook : (cur.lorebook || []),
-                ...(gsExt.sync !== undefined ? { sync: gsExt.sync } : {}),
-                ...(gsExt.bond !== undefined ? { bond: gsExt.bond } : {}),
-                ...(gsExt.vipUnlocked !== undefined ? { vipUnlocked: gsExt.vipUnlocked } : {}),
-                ...(gsExt.paws !== undefined ? { paws: gsExt.paws } : {}),
-                ...(gsExt.heat !== undefined ? { heat: gsExt.heat } : {}),
-                ...(gsExt.sparks !== undefined ? { sparks: gsExt.sparks } : {}),
-            };
-            updatedCount += 1;
-        } else {
-            const targetId = String(gsExt.chatId || record.sourceId || canonicalId);
-            const waifu = applySoulRecordToGachaSwipeWaifu({
-                id: targetId,
-                name: record.identity?.name || 'Synced Companion',
-                imageUrl: record.identity?.avatarDataUrl || '',
-            }, record);
-            next[targetId] = {
-                id: targetId,
-                isGroup: false,
-                waifu,
-                messages: [],
-                memories: Array.isArray(record.memories) ? record.memories : [],
-                dimEchoes: Array.isArray(record.dimEchoes) ? record.dimEchoes : [],
-                journal: Array.isArray(record.journal) ? record.journal : [],
-                lorebook: Array.isArray(record.lorebook) ? record.lorebook : [],
-                sync: gsExt.sync ?? 0,
-                ...(gsExt.bond !== undefined ? { bond: gsExt.bond } : {}),
-                ...(gsExt.vipUnlocked !== undefined ? { vipUnlocked: gsExt.vipUnlocked } : {}),
-                ...(gsExt.paws !== undefined ? { paws: gsExt.paws } : {}),
-                ...(gsExt.heat !== undefined ? { heat: gsExt.heat } : {}),
-                ...(gsExt.sparks !== undefined ? { sparks: gsExt.sparks } : {}),
-                lastMessage: '',
-                timestamp: Date.now(),
-            };
-            addedCount += 1;
-        }
-    }
-    return { nextInbox: next, updatedCount, addedCount };
-}
-
-async function probeRouteHealth(route, timeoutMs = 2500) {
-    const url = routeToHealthUrl(route);
-    if (!url) return { ok: false, skipped: true, reason: 'relay_fallback', url: '' };
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-    const started = Date.now();
-    try {
-        const res = await fetch(url, { method: 'GET', signal: ctrl ? ctrl.signal : undefined });
-        const ms = Date.now() - started;
-        if (res.ok) return { ok: true, ms, url, status: res.status };
-        return { ok: false, ms, url, reason: `HTTP ${res.status}` };
-    } catch (err) {
-        return {
-            ok: false,
-            ms: Date.now() - started,
-            url,
-            reason: err?.name === 'AbortError' ? 'timeout' : String(err?.message || err),
-        };
-    } finally {
-        if (timer) clearTimeout(timer);
-    }
-}
-
-export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
-    const [cfg, setCfg] = useState(() => loadState());
+export function SoulSyncBridgePanel({ inbox, setInbox, t, isWeb = undefined, showToast = null }) {
+    const webMode = isWeb !== undefined ? Boolean(isWeb) : isWebBridgeHost();
+    const [snap, setSnap] = useState(() => webBridgeHub.getSnapshot());
     const [syncBusy, setSyncBusy] = useState(false);
     const [syncStatus, setSyncStatus] = useState('');
-    const [bridgeStatus, setBridgeStatus] = useState('');
-    const [uriInput, setUriInput] = useState('');
-    const [showQr, setShowQr] = useState(false);
-    const [qrTargetId, setQrTargetId] = useState('__hub__');
-    const [showAddForm, setShowAddForm] = useState(false);
-    const [editingId, setEditingId] = useState('');
+    const [bridgeNotice, setBridgeNotice] = useState('');
+    const [showQrScanner, setShowQrScanner] = useState(false);
+    const [showSoulCloud, setShowSoulCloud] = useState(false);
+    const [showSavedConns, setShowSavedConns] = useState(!webMode);
+    const [showLogs, setShowLogs] = useState(true);
     const [renamingId, setRenamingId] = useState('');
     const [renameDraft, setRenameDraft] = useState('');
-    const [connectingId, setConnectingId] = useState('');
-    const [probeResults, setProbeResults] = useState({});
-    const [draftConn, setDraftConn] = useState({
-        name: '',
-        host: '',
-        port: '8794',
-        pairingCode: '',
-        routeType: 'lan',
-    });
-    const [draftRoute, setDraftRoute] = useState({ type: 'lan', host: '', port: '8794' });
+    const [newConnName, setNewConnName] = useState('');
+    const [newConnHost, setNewConnHost] = useState('');
+    const [uriInput, setUriInput] = useState('');
 
     const tr = useCallback((k, fb) => (typeof t === 'function' ? t(k, fb) : fb), [t]);
+    const notify = useCallback((msg) => {
+        setBridgeNotice(msg);
+        if (typeof showToast === 'function') showToast(msg.replace(/^[>!]\s*/, ''));
+    }, [showToast]);
 
-    useEffect(() => {
-        saveState(cfg);
-    }, [cfg]);
+    useEffect(() => webBridgeHub.subscribe((next) => setSnap(next)), []);
 
-    const patchCfg = useCallback((updater) => {
-        setCfg((prev) => (typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }));
-    }, []);
+    const cfg = snap.config || webBridgeHub.getConfig();
+    const clientTarget = cfg.clientTarget || {};
+    const offload = cfg.computeOffload || { mode: 'smart', lanes: { llm: 'auto', oob: 'auto', image: 'auto', tts: 'auto' } };
+    const savedConns = Array.isArray(cfg.bridgeConnections) ? cfg.bridgeConnections : [];
+    const peer = snap.peer || null;
+    const logs = Array.isArray(snap.logs) ? snap.logs : [];
 
     const charCount = useMemo(
         () => Object.values(inbox || {}).filter((c) => c && !c.isGroup && c.waifu).length,
         [inbox],
     );
 
-    const activeQrSource = useMemo(() => {
-        if (qrTargetId !== '__hub__') {
-            const match = cfg.bridgeConnections.find((c) => c.id === qrTargetId);
-            if (match) return match;
-        }
-        return cfg.hubConfig;
-    }, [qrTargetId, cfg.bridgeConnections, cfg.hubConfig]);
-
+    // Build always-ready Smart Pairing URI for GachaSwipe.com Hub
     const smartQr = useMemo(() => {
-        const code = normalizePairingCode(activeQrSource?.pairingCode || '') || cfg.hubConfig.pairingCode;
-        const routes = Array.isArray(activeQrSource?.routes) ? activeQrSource.routes : [];
-        if (routes.length === 0) return null;
+        const code = normalizePairingCode(cfg.hubConfig?.pairingCode || '') || generateBridgePairingCode();
+        const routes = Array.isArray(cfg.hubConfig?.routes) && cfg.hubConfig.routes.length > 0
+            ? cfg.hubConfig.routes
+            : [normalizeRouteEntry({
+                type: 'mqtt_wss',
+                host: 'mqtt-bridge',
+                port: 8084,
+                url: 'mqtt://mika-bridge',
+                label: 'GachaSwipe.com Live Relay',
+            }, 0)];
         return buildSmartPairingUri({
-            hubId: activeQrSource.id || activeQrSource.hubId || 'hub_local',
-            hubName: activeQrSource.name || activeQrSource.hubName || 'GachaSwipe',
+            hubId: cfg.hubConfig?.hubId || 'gachaswipe_web',
+            hubName: cfg.hubConfig?.hubName || 'GachaSwipe.com',
             code,
             routes,
-            mqttChannel: activeQrSource.mqttChannel || '',
-            overrideMode: cfg.qrNetworkMode || 'auto',
-            forHttpsClient: detectIsHttps(),
+            mqttChannel: cfg.hubConfig?.mqttChannel || 'mika-bridge',
+            overrideMode: webMode ? 'mqtt_wss' : 'auto',
+            forHttpsClient: true,
         });
-    }, [activeQrSource, cfg.hubConfig.pairingCode, cfg.qrNetworkMode]);
+    }, [cfg.hubConfig, webMode]);
 
-    const qrMatrix = useMemo(() => (showQr && smartQr?.uri ? buildQrMatrix(smartQr.uri) : null), [showQr, smartQr]);
+    const qrMatrix = useMemo(() => (webMode && smartQr?.uri ? buildQrSvgData(smartQr.uri) : null), [webMode, smartQr]);
 
-    const offloadPeers = useMemo(
-        () => cfg.bridgeConnections
-            .filter((c) => c.enabled !== false)
-            .map((c) => ({
-                deviceId: c.id,
-                deviceName: c.name,
-                hardwareTier: /pc|desktop|den|gpu/i.test(c.name) ? 'desktop-gpu' : 'mobile-lite',
-                expose: { llm: true, oob: true, image: true, tts: true },
-                llmEngines: ['remote'],
-                imageModels: ['remote'],
-                ttsVoices: ['remote'],
-            })),
-        [cfg.bridgeConnections],
-    );
+    const patchCfg = useCallback((updater) => webBridgeHub.updateConfig(updater), []);
 
-    const laneResolutions = useMemo(() => {
-        const localTier = isWebPlatform() ? 'mobile-lite' : 'mobile-lite';
-        const out = {};
-        for (const lane of OFFLOAD_LANES) {
-            out[lane.id] = resolveComputeRoute({
-                offloadConfig: cfg.computeOffload,
-                peers: offloadPeers,
-                localHardwareTier: localTier,
-                lane: lane.id,
-                perchanceReady: false,
-            });
+    // Auto-ensure Hub is running on Web if enabled
+    const handleToggleHub = useCallback((enabled) => {
+        patchCfg((prev) => ({ ...prev, bridgeEnabled: enabled }));
+        if (enabled) webBridgeHub.startHub();
+        else webBridgeHub.stopHub();
+    }, [patchCfg]);
+
+    // ── Mobile Pairing / Client Handlers ────────────────────────────────────
+    const applyParsedTarget = useCallback((parsed, autoConnectNow = true) => {
+        if (!parsed) {
+            notify('! Invalid pairing link. Expected gachachat://pair?..., den://pair?..., ws://..., or JSON.');
+            return;
         }
-        return out;
-    }, [cfg.computeOffload, offloadPeers]);
+        const firstRoute = Array.isArray(parsed.routes) && parsed.routes[0] ? parsed.routes[0] : null;
+        const routeType = firstRoute?.type || parsed.routeType || (parsed.mqttChannel ? 'mqtt_wss' : '');
+        const target = {
+            host: parsed.host || firstRoute?.host || (routeType === 'mqtt_wss' ? 'mqtt-bridge' : ''),
+            port: Number(parsed.port || firstRoute?.port || (routeType === 'mqtt_wss' ? 8084 : 8794)),
+            pairingCode: parsed.pairingCode || '',
+            routeType,
+            hostName: parsed.name || (routeType === 'mqtt_wss' ? 'GachaSwipe.com' : 'Bridge Hub'),
+        };
+        patchCfg((prev) => ({
+            ...prev,
+            clientTarget: target,
+            bridgeConnections: upsertBridgeConnection(prev.bridgeConnections || [], {
+                ...parsed,
+                name: target.hostName,
+                routes: Array.isArray(parsed.routes) && parsed.routes.length > 0
+                    ? parsed.routes
+                    : [normalizeRouteEntry({ type: routeType || 'lan', host: target.host, port: target.port }, 0)],
+                lastConnectedAt: Date.now(),
+            }),
+        }));
+        notify(`> Paired ${target.hostName} (${target.pairingCode})${autoConnectNow ? ' — connecting...' : ''}`);
+        if (autoConnectNow) {
+            webBridgeHub.connectClient(target, { silent: false });
+        }
+    }, [patchCfg, notify]);
 
-    // ── SoulSync v2 handlers ─────────────────────────────────────────────────
+    const handleImportUri = useCallback(() => {
+        const parsed = parseSmartPairingUri(uriInput);
+        if (!parsed) {
+            notify('! Invalid pairing URI.');
+            return;
+        }
+        setUriInput('');
+        applyParsedTarget(parsed, true);
+    }, [uriInput, applyParsedTarget, notify]);
+
+    const handleQuickAddConnection = useCallback(() => {
+        const host = newConnHost.trim();
+        if (!host) return;
+        const routeType = isMqttBridgeTarget({ host }) ? 'mqtt_wss' : 'lan';
+        const code = clientTarget.pairingCode || generateBridgePairingCode();
+        patchCfg((prev) => ({
+            ...prev,
+            bridgeConnections: upsertBridgeConnection(prev.bridgeConnections || [], {
+                id: `hub_${Date.now().toString(36)}`,
+                name: newConnName.trim() || host,
+                pairingCode: code,
+                routes: [normalizeRouteEntry({ type: routeType, host, port: routeType === 'mqtt_wss' ? 8084 : (clientTarget.port || 8794) }, 0)],
+            }),
+        }));
+        setNewConnName('');
+        setNewConnHost('');
+        notify('> Saved hub connection.');
+    }, [newConnHost, newConnName, clientTarget, patchCfg, notify]);
+
+    // ── SoulSync v2 Off-Link Cloud Push / Pull ──────────────────────────────
     const handleGenerateSoulCode = useCallback(() => {
         const code = generateSoulSyncCode();
         patchCfg({ syncCode: code });
@@ -515,8 +384,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         setSyncBusy(true);
         setSyncStatus('> ENCRYPTING & PUSHING FULL SOULS (NO TRUNCATION)...');
         try {
-            const appOrigin = isWebPlatform() ? 'gachaswipe-web' : 'gachaswipe';
-            // Hydrate ALL characters from MemoryRouter (Layla LTM + SQLite fallback_ltm) before pushing
+            const appOrigin = webMode ? 'gachaswipe-web' : 'gachaswipe';
             const hydratedInbox = { ...(inbox || {}) };
             for (const [chatId, chat] of Object.entries(hydratedInbox)) {
                 if (!chat || chat.isGroup || !chat.waifu) continue;
@@ -528,7 +396,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
                         sessionId: chatId,
                     });
                     hydratedInbox[chatId] = { ...chat, memories: synced };
-                } catch { /* keep existing memories */ }
+                } catch { /* keep existing */ }
             }
             if (typeof setInbox === 'function') setInbox(hydratedInbox);
             const characters = buildRecordsFromInbox(hydratedInbox, appOrigin);
@@ -546,7 +414,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         } finally {
             setSyncBusy(false);
         }
-    }, [cfg.syncCode, cfg.deviceId, inbox, setInbox, patchCfg]);
+    }, [cfg.syncCode, cfg.deviceId, webMode, inbox, setInbox, patchCfg]);
 
     const handlePullSouls = useCallback(async () => {
         const code = normalizeSoulSyncCode(cfg.syncCode, { allowPassphrase: true });
@@ -562,7 +430,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
                 setSyncStatus('> PULL_EMPTY — nothing retained on that code yet. Push from another app first.');
                 return;
             }
-            const appOrigin = isWebPlatform() ? 'gachaswipe-web' : 'gachaswipe';
+            const appOrigin = webMode ? 'gachaswipe-web' : 'gachaswipe';
             const localBundle = buildSoulSyncBundleV2({
                 characters: buildRecordsFromInbox(inbox, appOrigin),
                 deviceId: cfg.deviceId,
@@ -571,7 +439,6 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
             });
             const merged = mergeSoulSyncBundlesV2(localBundle, res.bundle);
             const { nextInbox, updatedCount, addedCount } = mergeSoulBundleIntoInbox(inbox, merged);
-            // Reconcile pulled memories into SQLite fallback_ltm AND up into Layla LTM (dedup-safe)
             for (const [chatId, chat] of Object.entries(nextInbox)) {
                 if (!chat || chat.isGroup || !chat.waifu) continue;
                 try {
@@ -582,7 +449,7 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
                         sessionId: chatId,
                     });
                     nextInbox[chatId] = { ...chat, memories: reconciled };
-                } catch { /* keep merged memories in state */ }
+                } catch { /* keep merged */ }
             }
             if (typeof setInbox === 'function') setInbox(nextInbox);
             patchCfg({ lastSyncAt: Date.now() });
@@ -592,590 +459,630 @@ export function SoulSyncBridgePanel({ inbox, setInbox, t }) {
         } finally {
             setSyncBusy(false);
         }
-    }, [cfg.syncCode, cfg.deviceId, inbox, setInbox, patchCfg]);
+    }, [cfg.syncCode, cfg.deviceId, webMode, inbox, setInbox, patchCfg]);
 
-    // ── Bridge Multi-Connection Manager handlers (auto-save on link) ────────
-    const handleAutoConnectOne = useCallback(async (conn) => {
-        if (!conn) return false;
-        setConnectingId(conn.id);
-        const ranked = rankRoutesForPlatform(conn.routes || [], { isSecureHttps: detectIsHttps() });
-        const tried = [];
-        let winner = null;
-        for (const r of ranked) {
-            const res = await probeRouteHealth(r, 2500);
-            tried.push(`${ROUTE_LABELS[r.type] || r.type}: ${res.ok ? `OK ${res.ms}ms` : (res.skipped ? 'relay' : res.reason)}`);
-            if (res.ok) {
-                winner = { route: r, ms: res.ms };
-                break;
-            }
+    const statusBadge = snap.connected
+        ? {
+            color: '#00FF9D',
+            text: webMode
+                ? `● LINKED TO ${String(peer?.deviceName || 'MOBILE').toUpperCase()}`
+                : `● LINKED TO ${String(snap.hostName || 'BRIDGE HUB').toUpperCase()}`,
         }
-        setProbeResults((prev) => ({
-            ...prev,
-            [conn.id]: { ok: Boolean(winner), label: winner ? `${ROUTE_LABELS[winner.route.type] || winner.route.type} · ${winner.ms}ms` : 'offline', tried },
-        }));
-        if (winner) {
-            patchCfg((prev) => ({
-                ...prev,
-                bridgeConnections: upsertBridgeConnection(prev.bridgeConnections, {
-                    ...conn,
-                    lastGoodRouteId: winner.route.id,
-                    lastConnectedAt: Date.now(),
-                    preserveExistingName: true,
-                }),
-            }));
-            setBridgeStatus(`> CONNECTED & SAVED "${conn.name}" via ${ROUTE_LABELS[winner.route.type] || winner.route.type} (${winner.ms}ms).`);
-        } else {
-            setBridgeStatus(`! "${conn.name}" unreachable — tried: ${tried.join(' · ')}`);
-        }
-        setConnectingId('');
-        return Boolean(winner);
-    }, [patchCfg]);
+        : (webMode && snap.listening
+            ? { color: '#00E5FF', text: '● LISTENING ON ENCRYPTED RELAY' }
+            : { color: 'rgba(235,244,250,0.55)', text: webMode ? '○ HUB STANDBY' : '○ NOT CONNECTED' });
 
-    const handleImportUri = useCallback(async () => {
-        const parsed = parseSmartPairingUri(uriInput);
-        if (!parsed) {
-            setBridgeStatus('! Invalid pairing URI. Expected gachachat://pair?..., den://pair?..., ws://..., or JSON.');
-            return;
-        }
-        const savedConn = { ...parsed, lastConnectedAt: Date.now(), preserveExistingName: true };
-        patchCfg((prev) => ({
-            ...prev,
-            bridgeConnections: upsertBridgeConnection(prev.bridgeConnections, savedConn),
-        }));
-        setUriInput('');
-        setQrTargetId(parsed.id);
-        setBridgeStatus(`> AUTO-SAVED "${parsed.name}" (${parsed.routes.length} route(s)) — probing...`);
-        await handleAutoConnectOne(savedConn);
-    }, [uriInput, patchCfg, handleAutoConnectOne]);
-
-    const handleQuickConnect = useCallback(async () => {
-        const host = String(draftConn.host || '').trim();
-        if (!host) {
-            setBridgeStatus('! Enter a host or URL (e.g. 192.168.1.42 or my-pc.ts.net).');
-            return;
-        }
-        const port = Math.max(1, Math.min(65535, Number(draftConn.port) || 8794));
-        const code = normalizePairingCode(draftConn.pairingCode) || generateHubPairingCode();
-        const route = normalizeRouteEntry({ type: draftConn.routeType, host, port }, 0);
-        const entry = {
-            id: `hub_${Date.now().toString(36)}`,
-            name: String(draftConn.name || host).trim().slice(0, 48),
-            pairingCode: code,
-            routes: [route],
-            enabled: true,
-        };
-        const ok = await handleAutoConnectOne(entry);
-        if (ok) {
-            setDraftConn({ name: '', host: '', port: '8794', pairingCode: '', routeType: 'lan' });
-            setShowAddForm(false);
-            setQrTargetId(entry.id);
-        }
-    }, [draftConn, handleAutoConnectOne]);
-
-    const handleDeleteConnection = useCallback((connId, connName) => {
-        patchCfg((prev) => ({
-            ...prev,
-            bridgeConnections: removeBridgeConnection(prev.bridgeConnections, connId),
-        }));
-        if (qrTargetId === connId) setQrTargetId('__hub__');
-        if (editingId === connId) setEditingId('');
-        if (renamingId === connId) setRenamingId('');
-        setBridgeStatus(`> DELETED "${connName}".`);
-    }, [patchCfg, qrTargetId, editingId, renamingId]);
-
-    const handleAutoConnectAll = useCallback(async () => {
-        const list = cfg.bridgeConnections.filter((c) => c.enabled !== false);
-        if (list.length === 0) {
-            setBridgeStatus('! No saved bridge connections yet — import a Smart QR URI or add one.');
-            return;
-        }
-        setBridgeStatus(`> AUTO-CONNECTING across ${list.length} saved connection(s)...`);
-        for (const conn of list) {
-            const ok = await handleAutoConnectOne(conn);
-            if (ok) return;
-        }
-    }, [cfg.bridgeConnections, handleAutoConnectOne]);
-
-    const handleUpdateConn = useCallback((connId, mutator) => {
-        patchCfg((prev) => ({
-            ...prev,
-            bridgeConnections: prev.bridgeConnections.map((c) => (c.id === connId ? mutator(c) : c)),
-        }));
-    }, [patchCfg]);
+    const pairingCode = cfg.hubConfig?.pairingCode || '';
 
     return (
-        <div className="list-item" style={CARD_STYLE}>
-            {/* ── SECTION A: SOULSYNC v2 ───────────────────────────────────── */}
-            <div style={{ width: '100%' }}>
-                <div style={{ fontWeight: 'bold', color: '#00E5FF', fontFamily: MONO, letterSpacing: '0.1em', fontSize: '12px', marginBottom: '4px' }}>
-                    {tr('soulsync_v2_title', '> SOULSYNC_V2 // 4-APP_SYNC')}
-                </div>
-                <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontFamily: MONO, lineHeight: 1.4, marginBottom: '8px' }}>
-                    {tr('soulsync_v2_desc', '// Non-destructive AES-256-GCM v2 sync across GachaSwipe, GachaSwipe-Web, GachaChat & MIKA’s Den. Full untruncated memories + opaque gamification extensions.')}
-                </div>
-                <div style={{ display: 'flex', gap: '6px', width: '100%', marginBottom: '6px' }}>
-                    <input
-                        type="text"
-                        value={cfg.syncCode}
-                        onChange={(e) => patchCfg({ syncCode: e.target.value })}
-                        placeholder="SOUL-XXXX-XXXX"
-                        style={{ ...INPUT_STYLE, flex: 1 }}
-                    />
-                    <button type="button" onClick={handleGenerateSoulCode} style={VIOLET_BTN}>GEN</button>
-                    <button
-                        type="button"
-                        onClick={async () => {
-                            if (!cfg.syncCode) return;
-                            const ok = await copyText(cfg.syncCode);
-                            setSyncStatus(ok ? `> COPIED ${cfg.syncCode}` : '! Copy failed.');
+        <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '12px', fontFamily: MONO, boxSizing: 'border-box' }}>
+            {/* ── HERO CARD: WEB HUB (Den-Style) OR MOBILE CLIENT ─────────── */}
+            <div
+                style={{
+                    ...CARD_STYLE,
+                    borderColor: snap.connected ? '#00FF9D' : 'rgba(0, 229, 255, 0.35)',
+                    boxShadow: snap.connected ? '0 0 22px rgba(0, 255, 157, 0.14)' : '0 0 18px rgba(0, 229, 255, 0.08)',
+                }}
+            >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={SECTION_TITLE_STYLE}>
+                        {webMode ? '> GACHASWIPE_WEB // BRIDGE_HUB' : '> MOBILE_BRIDGE_CLIENT'}
+                    </div>
+                    <span
+                        style={{
+                            fontSize: '9.5px',
+                            fontWeight: 800,
+                            color: statusBadge.color,
+                            padding: '3px 7px',
+                            borderRadius: '4px',
+                            border: `1px solid ${statusBadge.color}66`,
+                            background: `${statusBadge.color}18`,
+                            letterSpacing: '0.06em',
                         }}
-                        style={BTN_BASE}
                     >
-                        COPY
-                    </button>
+                        {statusBadge.text}
+                    </span>
                 </div>
-                <div style={{ display: 'flex', gap: '6px', width: '100%' }}>
-                    <button type="button" disabled={syncBusy} onClick={handlePushSouls} style={{ ...BTN_BASE, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
-                        {syncBusy ? '...' : `PUSH SOULS (${charCount})`}
-                    </button>
-                    <button type="button" disabled={syncBusy} onClick={handlePullSouls} style={{ ...PINK_BTN, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
-                        {syncBusy ? '...' : 'PULL & MERGE'}
-                    </button>
-                </div>
-                {syncStatus && (
-                    <div style={{ marginTop: '6px', fontSize: '10px', fontFamily: MONO, color: syncStatus.startsWith('!') ? '#FF6B9D' : '#00E5FF', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                        {syncStatus}
+
+                {snap.error && (
+                    <div style={{ fontSize: '9.5px', color: '#FF6B9D', background: 'rgba(255,42,133,0.08)', border: '1px solid rgba(255,42,133,0.35)', borderRadius: '4px', padding: '6px 8px' }}>
+                        ! {snap.error}
                     </div>
                 )}
-                {cfg.lastSyncAt > 0 && (
-                    <div style={{ marginTop: '2px', fontSize: '9px', fontFamily: MONO, color: 'var(--text-dim)' }}>
-                        Last SoulSync: {new Date(cfg.lastSyncAt).toLocaleString()}
-                    </div>
-                )}
-            </div>
 
-            <div style={{ width: '100%', height: '1px', background: 'rgba(0, 229, 255, 0.16)', margin: '2px 0' }} />
-
-            {/* ── SECTION B: COMPUTE OFFLOAD TOGGLE ────────────────────────── */}
-            <div style={{ width: '100%' }}>
-                <div style={{ fontWeight: 'bold', color: '#FF2A85', fontFamily: MONO, letterSpacing: '0.1em', fontSize: '12px', marginBottom: '4px' }}>
-                    {tr('compute_offload_title', '> COMPUTE_OFFLOAD // SMART_ROUTER')}
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '8px' }}>
-                    {OFFLOAD_MODES.map((m) => {
-                        const active = cfg.computeOffload.mode === m.id;
-                        return (
-                            <button
-                                key={m.id}
-                                type="button"
-                                onClick={() => patchCfg((prev) => ({ ...prev, computeOffload: { ...prev.computeOffload, mode: m.id } }))}
+                {webMode ? (
+                    <>
+                        {/* Capability summary when mobile is connected */}
+                        {snap.connected && peer && (
+                            <div
                                 style={{
-                                    ...BTN_BASE,
-                                    padding: '5px 8px',
-                                    fontSize: '9px',
-                                    borderColor: active ? '#FF2A85' : 'rgba(255,255,255,0.18)',
-                                    color: active ? '#FF2A85' : 'var(--text-dim)',
-                                    background: active ? 'rgba(255, 42, 133, 0.16)' : 'rgba(0,0,0,0.3)',
+                                    fontSize: '9.5px',
+                                    color: '#00FF9D',
+                                    padding: '6px 8px',
+                                    borderRadius: '4px',
+                                    border: '1px solid rgba(0, 255, 157, 0.32)',
+                                    background: 'rgba(0, 255, 157, 0.07)',
+                                    lineHeight: 1.4,
                                 }}
                             >
-                                {m.label}
-                            </button>
-                        );
-                    })}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: '6px' }}>
-                    {OFFLOAD_LANES.map((lane) => {
-                        const res = laneResolutions[lane.id];
-                        return (
-                            <div key={lane.id} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                <span style={{ fontSize: '9px', fontFamily: MONO, color: '#00E5FF' }}>{lane.label}</span>
-                                <select
-                                    value={cfg.computeOffload.lanes[lane.id] || 'auto'}
-                                    onChange={(e) => {
-                                        const val = e.target.value;
-                                        patchCfg((prev) => ({
-                                            ...prev,
-                                            computeOffload: {
-                                                ...prev.computeOffload,
-                                                lanes: { ...prev.computeOffload.lanes, [lane.id]: val },
-                                            },
-                                        }));
-                                    }}
-                                    style={{ ...INPUT_STYLE, padding: '4px 4px', fontSize: '9px' }}
-                                >
-                                    <option value="auto">auto</option>
-                                    <option value="local">local</option>
-                                    <option value="cloud">cloud</option>
-                                    {cfg.bridgeConnections.map((c) => (
-                                        <option key={c.id} value={c.id}>{c.name.slice(0, 12)}</option>
-                                    ))}
-                                </select>
-                                <span style={{ fontSize: '8px', fontFamily: MONO, color: 'var(--text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                    → {res?.peerName || res?.target || 'local'}
-                                </span>
+                                SYNCED FROM PHONE: <b>{peer.llmEngines.length}</b> LLM engine(s) · <b>{peer.imageModels.length}</b> image model(s) · <b>{peer.ttsVoices.length}</b> TTS voice(s)
                             </div>
-                        );
-                    })}
-                </div>
-            </div>
+                        )}
 
-            <div style={{ width: '100%', height: '1px', background: 'rgba(255, 42, 133, 0.16)', margin: '2px 0' }} />
+                        <ToggleRow
+                            label="Enable Live Bridge Hub"
+                            desc="Encrypted E2E AES-256-GCM relay so GachaSwipe or GachaChat on mobile can connect straight to GachaSwipe.com."
+                            checked={cfg.bridgeEnabled !== false}
+                            onChange={handleToggleHub}
+                            accent="#00FF9D"
+                        />
+                        <ToggleRow
+                            label="Full Auto-Sync on Connect"
+                            desc="Automatically merges souls, memories, journals & lorebooks when your phone links. Zero overwrite."
+                            checked={cfg.autoSync !== false}
+                            onChange={(v) => patchCfg({ autoSync: v })}
+                        />
 
-            {/* ── SECTION C: SMART QR & MULTI-CONNECTION MANAGER ───────────── */}
-            <div style={{ width: '100%' }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '6px', flexWrap: 'wrap' }}>
-                    <span style={{ fontWeight: 'bold', color: '#D580FF', fontFamily: MONO, letterSpacing: '0.08em', fontSize: '11px' }}>
-                        {tr('smart_bridge_title', '> SMART_QR_&_CONNECTIONS')}
-                    </span>
-                    <div style={{ display: 'flex', gap: '4px' }}>
-                        <button type="button" onClick={() => setShowQr((v) => !v)} style={{ ...VIOLET_BTN, padding: '5px 8px', fontSize: '9px' }}>
-                            {showQr ? 'HIDE QR' : 'SHOW QR'}
-                        </button>
-                        <button type="button" onClick={handleAutoConnectAll} style={{ ...BTN_BASE, padding: '5px 8px', fontSize: '9px' }}>
-                            AUTO-CONNECT
-                        </button>
-                    </div>
-                </div>
+                        {(snap.syncing || snap.lastSyncSummary) && (
+                            <div style={{ fontSize: '9.5px', color: '#00E5FF', padding: '5px 8px', borderRadius: '4px', border: '1px solid rgba(0,229,255,0.28)', background: 'rgba(0,229,255,0.06)' }}>
+                                {snap.syncing ? '● SYNCING WITH MOBILE...' : `LAST SYNC: ${snap.lastSyncSummary}`}
+                            </div>
+                        )}
 
-                {showQr && (
-                    <div style={{ padding: '10px', borderRadius: '6px', border: '1px dashed rgba(181, 51, 255, 0.45)', background: 'rgba(0,0,0,0.4)', marginBottom: '8px' }}>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '6px' }}>
-                            {QR_MODES.map((m) => {
-                                const active = cfg.qrNetworkMode === m.id;
-                                return (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => patchCfg({ qrNetworkMode: m.id })}
-                                        style={{
-                                            ...BTN_BASE,
-                                            padding: '4px 6px',
-                                            fontSize: '9px',
-                                            borderColor: active ? '#00E5FF' : 'rgba(255,255,255,0.16)',
-                                            color: active ? '#00E5FF' : 'var(--text-dim)',
-                                            background: active ? 'rgba(0,229,255,0.16)' : 'transparent',
-                                        }}
-                                    >
-                                        {m.label}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                        <div style={{ marginBottom: '6px' }}>
-                            <select value={qrTargetId} onChange={(e) => setQrTargetId(e.target.value)} style={{ ...INPUT_STYLE, fontSize: '10px', padding: '5px 8px' }}>
-                                <option value="__hub__">This Device Hub ({cfg.hubConfig.hubName})</option>
-                                {cfg.bridgeConnections.map((c) => (
-                                    <option key={c.id} value={c.id}>Saved: {c.name}</option>
-                                ))}
-                            </select>
-                        </div>
-                        {qrMatrix ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-                                <div style={{ background: '#FFFFFF', padding: '8px', borderRadius: '6px', lineHeight: 0 }}>
+                        {/* Always-ready Scannable QR Code (Den Style) */}
+                        <div
+                            style={{
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: '10px',
+                                padding: '14px 10px',
+                                borderRadius: '10px',
+                                border: '1px solid rgba(0, 229, 255, 0.32)',
+                                background: 'rgba(0, 229, 255, 0.04)',
+                            }}
+                        >
+                            <div style={{ fontSize: '10px', fontWeight: 800, color: '#00E5FF', letterSpacing: '0.1em' }}>
+                                &gt; SCAN_WITH_GACHASWIPE_OR_GACHACHAT
+                            </div>
+                            {qrMatrix ? (
+                                <div style={{ background: '#FFFFFF', padding: '10px', borderRadius: '8px', boxShadow: '0 0 22px rgba(0, 229, 255, 0.28)', lineHeight: 0 }}>
                                     <svg
-                                        width="160"
-                                        height="160"
+                                        width="176"
+                                        height="176"
                                         viewBox={`0 0 ${qrMatrix.size} ${qrMatrix.size}`}
                                         shapeRendering="crispEdges"
-                                        role="img"
-                                        aria-label="Smart Bridge Pairing QR"
+                                        aria-label="GachaSwipe.com Bridge Pairing QR"
                                     >
                                         <rect width={qrMatrix.size} height={qrMatrix.size} fill="#FFFFFF" />
-                                        {qrMatrix.darkCells.map(([r, c]) => (
-                                            <rect key={`${r}_${c}`} x={c} y={r} width="1" height="1" fill="#0A0B14" />
+                                        {qrMatrix.darkCells.map(([r, c], i) => (
+                                            <rect key={i} x={c} y={r} width="1" height="1" fill="#05080F" />
                                         ))}
                                     </svg>
                                 </div>
-                                <div style={{ fontSize: '9px', fontFamily: MONO, color: '#00E5FF', textAlign: 'center', wordBreak: 'break-all' }}>
-                                    Primary: {ROUTE_LABELS[smartQr.primary.type] || smartQr.primary.type} ({smartQr.primary.host}:{smartQr.primary.port}) · {smartQr.routes.length} route(s) packed
-                                </div>
+                            ) : (
+                                <div style={{ fontSize: '10px', color: '#FFB000', padding: '10px' }}>Generating QR...</div>
+                            )}
+
+                            <div style={{ fontSize: '12px', fontWeight: 800, color: '#00FF9D', letterSpacing: '0.12em' }}>
+                                CODE: {pairingCode}
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', width: '100%' }}>
                                 <button
                                     type="button"
+                                    style={{ ...BTN_BASE, fontSize: '9px', padding: '7px 4px' }}
                                     onClick={async () => {
-                                        const ok = await copyText(smartQr.uri);
-                                        setBridgeStatus(ok ? '> COPIED Smart Pairing URI.' : '! Copy failed.');
+                                        const ok = await copyText(pairingCode);
+                                        notify(ok ? `> Copied code ${pairingCode}` : '! Copy failed.');
                                     }}
-                                    style={{ ...BTN_BASE, padding: '5px 10px', fontSize: '9px' }}
                                 >
-                                    COPY PAIRING URI
+                                    COPY CODE
+                                </button>
+                                <button
+                                    type="button"
+                                    style={{ ...BTN_BASE, fontSize: '9px', padding: '7px 4px' }}
+                                    onClick={async () => {
+                                        if (!smartQr?.uri) return;
+                                        const ok = await copyText(smartQr.uri);
+                                        notify(ok ? '> Copied pairing link!' : '! Copy failed.');
+                                    }}
+                                >
+                                    COPY LINK
+                                </button>
+                                <button
+                                    type="button"
+                                    style={{ ...VIOLET_BTN, fontSize: '9px', padding: '7px 4px' }}
+                                    onClick={() => {
+                                        const next = webBridgeHub.rotatePairingCode();
+                                        notify(`> New pairing code: ${next}`);
+                                    }}
+                                >
+                                    ROTATE
                                 </button>
                             </div>
-                        ) : (
-                            <div style={{ fontSize: '10px', fontFamily: MONO, color: 'var(--text-dim)' }}>
-                                Add at least one route to generate a Smart QR.
+
+                            <div style={{ display: 'flex', gap: '6px', width: '100%' }}>
+                                <button
+                                    type="button"
+                                    disabled={!snap.connected || snap.syncing}
+                                    style={{ ...GREEN_BTN, flex: 1, opacity: (!snap.connected || snap.syncing) ? 0.45 : 1 }}
+                                    onClick={() => webBridgeHub.syncNow({ replyExpected: true })}
+                                >
+                                    {snap.syncing ? 'SYNCING...' : '🔄 SYNC NOW'}
+                                </button>
+                                {snap.connected && (
+                                    <button
+                                        type="button"
+                                        style={{ ...PINK_BTN, flex: 1 }}
+                                        onClick={() => webBridgeHub.disconnectPeer()}
+                                    >
+                                        DISCONNECT
+                                    </button>
+                                )}
+                            </div>
+
+                            <div style={{ width: '100%', fontSize: '9.2px', color: 'rgba(235,244,250,0.68)', lineHeight: 1.5, padding: '8px', borderRadius: '6px', background: 'rgba(0,0,0,0.34)', border: '1px solid rgba(255,255,255,0.07)' }}>
+                                <div style={{ color: '#00E5FF', fontWeight: 700, marginBottom: '3px' }}>QUICK CONNECT (WORKS OVER HTTPS / 5G / WI-FI):</div>
+                                <div>1. Open <b>GachaSwipe</b> or <b>GachaChat</b> in Layla on your phone.</div>
+                                <div>2. Go to <b>Settings → BRIDGE / SYNC &amp; BRIDGE</b> and tap <b>SCAN QR</b>.</div>
+                                <div>3. Traffic is E2E AES-256-GCM encrypted using your pairing code.</div>
+                            </div>
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        {/* MOBILE CLIENT (Layla GachaSwipe) */}
+                        <button
+                            type="button"
+                            onClick={() => setShowQrScanner(true)}
+                            style={{
+                                ...GREEN_BTN,
+                                width: '100%',
+                                padding: '12px',
+                                fontSize: '11.5px',
+                                letterSpacing: '0.07em',
+                                boxShadow: '0 0 14px rgba(0, 255, 157, 0.2)',
+                            }}
+                        >
+                            📷 SCAN QR (GACHASWIPE.COM OR DEN)
+                        </button>
+                        <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.6)', textAlign: 'center', lineHeight: 1.4 }}>
+                            Scan the QR in GachaSwipe.com → BRIDGE or VS Code Den → SYNC &amp; BRIDGE to link your phone.
+                        </div>
+
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <input
+                                type="text"
+                                placeholder="Host IP (192.168.x / 100.x) or mqtt-bridge"
+                                value={clientTarget.host || ''}
+                                onChange={(e) => patchCfg((prev) => ({
+                                    ...prev,
+                                    clientTarget: {
+                                        ...prev.clientTarget,
+                                        host: e.target.value,
+                                        routeType: isMqttBridgeTarget({ host: e.target.value }) ? 'mqtt_wss' : (prev.clientTarget?.routeType === 'mqtt_wss' ? 'lan' : prev.clientTarget?.routeType),
+                                    },
+                                }))}
+                                style={INPUT_STYLE}
+                            />
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '6px' }}>
+                                <input
+                                    type="number"
+                                    placeholder="Port"
+                                    value={clientTarget.port || 8794}
+                                    onChange={(e) => patchCfg((prev) => ({ ...prev, clientTarget: { ...prev.clientTarget, port: Number(e.target.value) || 8794 } }))}
+                                    style={INPUT_STYLE}
+                                />
+                                <input
+                                    type="text"
+                                    placeholder="DEN-XXXX-XXXX"
+                                    value={clientTarget.pairingCode || ''}
+                                    onChange={(e) => patchCfg((prev) => ({ ...prev, clientTarget: { ...prev.clientTarget, pairingCode: e.target.value.toUpperCase() } }))}
+                                    style={INPUT_STYLE}
+                                />
+                            </div>
+                        </div>
+
+                        <ToggleRow label="Expose Phone GPU (Image Gen)" checked={cfg.exposeGpu !== false} onChange={(v) => patchCfg({ exposeGpu: v })} />
+                        <ToggleRow label="Expose Phone Local LLM" checked={cfg.exposeLlm !== false} onChange={(v) => patchCfg({ exposeLlm: v })} />
+                        <ToggleRow label="Expose Phone TTS Voice" checked={cfg.exposeTts !== false} onChange={(v) => patchCfg({ exposeTts: v })} />
+                        <ToggleRow
+                            label="Auto-Connect & Reconnect"
+                            desc="Reconnects automatically to your last paired GachaSwipe.com or Den hub."
+                            checked={cfg.autoConnect !== false}
+                            onChange={(v) => patchCfg({ autoConnect: v })}
+                        />
+                        <ToggleRow
+                            label="Full Auto-Sync (Souls & Memories)"
+                            desc="Additive merge with Layla LTM & SQLite — never overwrites or deletes."
+                            checked={cfg.autoSync !== false}
+                            onChange={(v) => patchCfg({ autoSync: v })}
+                        />
+
+                        {(snap.syncing || snap.lastSyncSummary) && (
+                            <div style={{ fontSize: '9.5px', color: '#00E5FF', padding: '5px 8px', borderRadius: '4px', border: '1px solid rgba(0,229,255,0.28)', background: 'rgba(0,229,255,0.06)' }}>
+                                {snap.syncing ? `● SYNCING WITH ${String(snap.hostName || 'HUB').toUpperCase()}...` : `LAST SYNC: ${snap.lastSyncSummary}`}
                             </div>
                         )}
-                    </div>
-                )}
 
-                {/* Import Smart URI */}
-                <div style={{ display: 'flex', gap: '6px', marginBottom: '6px' }}>
-                    <input
-                        type="text"
-                        value={uriInput}
-                        onChange={(e) => setUriInput(e.target.value)}
-                        placeholder="Paste gachachat://pair?... or den://pair?..."
-                        style={{ ...INPUT_STYLE, flex: 1 }}
-                    />
-                    <button type="button" onClick={handleImportUri} style={VIOLET_BTN}>IMPORT</button>
-                    <button type="button" onClick={() => setShowAddForm((v) => !v)} style={BTN_BASE}>
-                        {showAddForm ? '×' : 'LINK'}
-                    </button>
-                </div>
-                <div style={{ fontSize: '9px', fontFamily: MONO, color: 'var(--text-dim)', marginBottom: '6px' }}>
-                    Connections auto-save whenever you link — rename or delete anytime.
-                </div>
-
-                {showAddForm && (
-                    <div style={{ padding: '8px', borderRadius: '4px', border: '1px solid rgba(0,229,255,0.28)', background: 'rgba(0,0,0,0.35)', marginBottom: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        <input
-                            type="text"
-                            placeholder="Label (optional, e.g. Gaming PC Den)"
-                            value={draftConn.name}
-                            onChange={(e) => setDraftConn((p) => ({ ...p, name: e.target.value }))}
-                            style={INPUT_STYLE}
-                        />
                         <div style={{ display: 'flex', gap: '6px' }}>
-                            <input
-                                type="text"
-                                placeholder="Host or URL"
-                                value={draftConn.host}
-                                onChange={(e) => setDraftConn((p) => ({ ...p, host: e.target.value }))}
-                                style={{ ...INPUT_STYLE, flex: 2 }}
-                            />
-                            <input
-                                type="text"
-                                placeholder="Port"
-                                value={draftConn.port}
-                                onChange={(e) => setDraftConn((p) => ({ ...p, port: e.target.value }))}
-                                style={{ ...INPUT_STYLE, flex: 1 }}
-                            />
-                        </div>
-                        <div style={{ display: 'flex', gap: '6px' }}>
-                            <select
-                                value={draftConn.routeType}
-                                onChange={(e) => setDraftConn((p) => ({ ...p, routeType: e.target.value }))}
-                                style={{ ...INPUT_STYLE, flex: 1 }}
+                            <button
+                                type="button"
+                                style={{ ...(snap.connected ? PINK_BTN : GREEN_BTN), flex: 1 }}
+                                onClick={() => {
+                                    if (snap.connected) webBridgeHub.disconnectClient();
+                                    else webBridgeHub.connectClient(null, { silent: false });
+                                }}
                             >
-                                {ROUTE_TYPES.map((rt) => (
-                                    <option key={rt} value={rt}>{ROUTE_LABELS[rt] || rt}</option>
-                                ))}
-                            </select>
-                            <input
-                                type="text"
-                                placeholder="DEN-XXXX-XXXX (optional)"
-                                value={draftConn.pairingCode}
-                                onChange={(e) => setDraftConn((p) => ({ ...p, pairingCode: e.target.value }))}
-                                style={{ ...INPUT_STYLE, flex: 1 }}
-                            />
+                                {snap.connected ? 'DISCONNECT' : '⚡ CONNECT'}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!snap.connected || snap.syncing}
+                                style={{ ...BTN_BASE, flex: 1, opacity: (!snap.connected || snap.syncing) ? 0.45 : 1 }}
+                                onClick={() => webBridgeHub.syncNow({ replyExpected: true })}
+                            >
+                                SYNC NOW
+                            </button>
                         </div>
-                        <button type="button" onClick={handleQuickConnect} style={BTN_BASE}>CONNECT &amp; AUTO-SAVE</button>
-                    </div>
+                    </>
                 )}
 
-                {/* Saved Connections List */}
-                {cfg.bridgeConnections.length === 0 ? (
-                    <div style={{ fontSize: '10px', fontFamily: MONO, color: 'var(--text-dim)', padding: '6px 0' }}>
-                        No saved connections yet. Paste a Smart QR URI or click LINK to connect — it saves automatically.
+                {bridgeNotice && (
+                    <div style={{ fontSize: '9.5px', color: bridgeNotice.startsWith('!') ? '#FF6B9D' : '#00FF9D', lineHeight: 1.4, wordBreak: 'break-word' }}>
+                        {bridgeNotice}
                     </div>
-                ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                        {cfg.bridgeConnections.map((conn) => {
-                            const isEditing = editingId === conn.id;
-                            const isRenaming = renamingId === conn.id;
-                            const probe = probeResults[conn.id];
-                            return (
-                                <div key={conn.id} style={{ padding: '8px', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(0,0,0,0.3)' }}>
-                                    {isRenaming ? (
-                                        <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
-                                            <input
-                                                type="text"
-                                                value={renameDraft}
-                                                onChange={(e) => setRenameDraft(e.target.value)}
-                                                onKeyDown={(e) => {
-                                                    if (e.key === 'Enter' && renameDraft.trim()) {
-                                                        patchCfg((prev) => ({
-                                                            ...prev,
-                                                            bridgeConnections: renameBridgeConnection(prev.bridgeConnections, conn.id, renameDraft),
-                                                        }));
-                                                        setRenamingId('');
-                                                        setBridgeStatus(`> RENAMED to "${renameDraft.trim()}".`);
-                                                    } else if (e.key === 'Escape') {
-                                                        setRenamingId('');
-                                                    }
-                                                }}
-                                                placeholder="Connection name"
-                                                style={{ ...INPUT_STYLE, flex: 1, padding: '4px 6px', fontSize: '10px' }}
-                                                autoFocus
-                                            />
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    if (!renameDraft.trim()) return;
-                                                    patchCfg((prev) => ({
-                                                        ...prev,
-                                                        bridgeConnections: renameBridgeConnection(prev.bridgeConnections, conn.id, renameDraft),
-                                                    }));
-                                                    setRenamingId('');
-                                                    setBridgeStatus(`> RENAMED to "${renameDraft.trim()}".`);
-                                                }}
-                                                style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px' }}
-                                            >
-                                                SAVE
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setRenamingId('')}
-                                                style={{ ...VIOLET_BTN, padding: '4px 6px', fontSize: '9px' }}
-                                            >
-                                                CANCEL
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
-                                            <div style={{ fontFamily: MONO, fontSize: '11px', color: '#EBE3D6', fontWeight: 'bold' }}>
-                                                {conn.name}
-                                                <span style={{ marginLeft: '6px', fontSize: '9px', color: probe?.ok ? '#00FF88' : 'var(--text-dim)' }}>
-                                                    {probe ? `[${probe.label}]` : `${conn.routes?.length || 0} route(s)`}
-                                                </span>
-                                            </div>
-                                            <div style={{ display: 'flex', gap: '4px' }}>
-                                                <button
-                                                    type="button"
-                                                    disabled={connectingId === conn.id}
-                                                    onClick={() => handleAutoConnectOne(conn)}
-                                                    style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px' }}
-                                                >
-                                                    {connectingId === conn.id ? '...' : 'CONNECT'}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setRenamingId(conn.id);
-                                                        setRenameDraft(conn.name || '');
-                                                    }}
-                                                    style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px', borderColor: 'rgba(255,213,79,0.45)', color: '#FFD54F', background: 'rgba(255,213,79,0.08)' }}
-                                                >
-                                                    RENAME
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setEditingId(isEditing ? '' : conn.id)}
-                                                    style={{ ...VIOLET_BTN, padding: '4px 6px', fontSize: '9px' }}
-                                                >
-                                                    {isEditing ? 'DONE' : 'ROUTES'}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleDeleteConnection(conn.id, conn.name)}
-                                                    style={{ ...PINK_BTN, padding: '4px 6px', fontSize: '9px' }}
-                                                >
-                                                    DEL
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
+                )}
+            </div>
 
-                                    {isEditing && (
-                                        <div style={{ marginTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                            <div style={{ display: 'flex', gap: '6px' }}>
-                                                <input
-                                                    type="text"
-                                                    value={conn.name}
-                                                    onChange={(e) => handleUpdateConn(conn.id, (c) => ({ ...c, name: e.target.value }))}
-                                                    placeholder="Name"
-                                                    style={{ ...INPUT_STYLE, flex: 1 }}
-                                                />
-                                                <input
-                                                    type="text"
-                                                    value={conn.pairingCode || ''}
-                                                    onChange={(e) => handleUpdateConn(conn.id, (c) => ({ ...c, pairingCode: e.target.value }))}
-                                                    placeholder="DEN-XXXX-XXXX"
-                                                    style={{ ...INPUT_STYLE, flex: 1 }}
-                                                />
-                                            </div>
-                                            {(conn.routes || []).map((r, rIdx) => (
-                                                <div key={r.id || rIdx} style={{ display: 'flex', alignItems: 'center', gap: '4px', fontFamily: MONO, fontSize: '9px', color: 'var(--text-dim)' }}>
-                                                    <span style={{ color: '#00E5FF', minWidth: '82px' }}>{ROUTE_LABELS[r.type] || r.type}</span>
-                                                    <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.url || `${r.host}:${r.port}`}</span>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleUpdateConn(conn.id, (c) => reorderBridgeRoute(c, r.id, -1))}
-                                                        style={{ ...BTN_BASE, padding: '2px 5px', fontSize: '9px' }}
-                                                    >
-                                                        ↑
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleUpdateConn(conn.id, (c) => reorderBridgeRoute(c, r.id, 1))}
-                                                        style={{ ...BTN_BASE, padding: '2px 5px', fontSize: '9px' }}
-                                                    >
-                                                        ↓
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleUpdateConn(conn.id, (c) => ({ ...c, routes: (c.routes || []).filter((x) => x.id !== r.id) }))}
-                                                        style={{ ...PINK_BTN, padding: '2px 5px', fontSize: '9px' }}
-                                                    >
-                                                        ×
-                                                    </button>
-                                                </div>
-                                            ))}
-                                            <div style={{ display: 'flex', gap: '4px' }}>
-                                                <select
-                                                    value={draftRoute.type}
-                                                    onChange={(e) => setDraftRoute((p) => ({ ...p, type: e.target.value }))}
-                                                    style={{ ...INPUT_STYLE, flex: 1, fontSize: '9px', padding: '4px' }}
-                                                >
-                                                    {ROUTE_TYPES.map((rt) => (
-                                                        <option key={rt} value={rt}>{ROUTE_LABELS[rt] || rt}</option>
-                                                    ))}
-                                                </select>
-                                                <input
-                                                    type="text"
-                                                    placeholder="Add host/URL"
-                                                    value={draftRoute.host}
-                                                    onChange={(e) => setDraftRoute((p) => ({ ...p, host: e.target.value }))}
-                                                    style={{ ...INPUT_STYLE, flex: 2, fontSize: '9px', padding: '4px' }}
-                                                />
-                                                <input
-                                                    type="text"
-                                                    placeholder="Port"
-                                                    value={draftRoute.port}
-                                                    onChange={(e) => setDraftRoute((p) => ({ ...p, port: e.target.value }))}
-                                                    style={{ ...INPUT_STYLE, width: '58px', flex: '0 0 auto', fontSize: '9px', padding: '4px' }}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        if (!draftRoute.host.trim()) return;
-                                                        const newRoute = normalizeRouteEntry({
-                                                            type: draftRoute.type,
-                                                            host: draftRoute.host.trim(),
-                                                            port: Number(draftRoute.port) || 8794,
-                                                        }, (conn.routes || []).length);
-                                                        handleUpdateConn(conn.id, (c) => ({ ...c, routes: [...(c.routes || []), newRoute] }));
-                                                        setDraftRoute({ type: 'lan', host: '', port: '8794' });
-                                                    }}
-                                                    style={{ ...BTN_BASE, padding: '4px 6px', fontSize: '9px' }}
-                                                >
-                                                    +
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
+            {/* ── COMPUTE OFFLOAD DECK (Primary on Web Hub) ────────────────── */}
+            {webMode && (
+                <div style={{ ...CARD_STYLE, borderColor: 'rgba(255, 42, 133, 0.32)' }}>
+                    <div style={{ ...SECTION_TITLE_STYLE, color: '#FF2A85' }}>
+                        &gt; COMPUTE_OFFLOAD // MOBILE_POWER
+                    </div>
+                    <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.62)', lineHeight: 1.4 }}>
+                        Route chat LLM, OOB directors, image diffusion &amp; voice to your paired phone. <b>SMART AUTO</b> uses your phone when connected and falls back to your cloud API key if it drops.
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' }}>
+                        {OFFLOAD_MODES.map((m) => {
+                            const active = offload.mode === m.id;
+                            return (
+                                <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => patchCfg((prev) => ({ ...prev, computeOffload: { ...prev.computeOffload, mode: m.id } }))}
+                                    style={{
+                                        ...BTN_BASE,
+                                        padding: '7px 4px',
+                                        fontSize: '9px',
+                                        borderColor: active ? '#FF2A85' : 'rgba(255,255,255,0.18)',
+                                        color: active ? '#FF2A85' : 'rgba(235,244,250,0.6)',
+                                        background: active ? 'rgba(255, 42, 133, 0.18)' : 'rgba(0,0,0,0.3)',
+                                    }}
+                                >
+                                    {m.label}
+                                </button>
+                            );
+                        })}
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px' }}>
+                        {OFFLOAD_LANES.map((lane) => {
+                            const val = offload.lanes?.[lane.id] || 'auto';
+                            const activeRemote = shouldOffloadLanePure({ snapshot: snap, config: cfg, lane: lane.id });
+                            return (
+                                <div key={lane.id} style={{ display: 'flex', flexDirection: 'column', gap: '3px', padding: '6px', borderRadius: '5px', background: 'rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.08)' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9px' }}>
+                                        <span style={{ color: '#00E5FF', fontWeight: 700 }}>{lane.label}</span>
+                                        <span style={{ color: activeRemote ? '#00FF9D' : 'rgba(235,244,250,0.48)', fontWeight: 700 }}>
+                                            {activeRemote ? '📱 PHONE' : '☁ CLOUD'}
+                                        </span>
+                                    </div>
+                                    <select
+                                        value={val}
+                                        onChange={(e) => {
+                                            const nextVal = e.target.value;
+                                            patchCfg((prev) => ({
+                                                ...prev,
+                                                computeOffload: {
+                                                    ...prev.computeOffload,
+                                                    lanes: { ...prev.computeOffload.lanes, [lane.id]: nextVal },
+                                                },
+                                            }));
+                                        }}
+                                        style={{ ...INPUT_STYLE, padding: '5px 6px', fontSize: '9.5px' }}
+                                    >
+                                        <option value="auto">Auto</option>
+                                        <option value="bridge">Prefer Phone</option>
+                                        <option value="cloud">Cloud / API</option>
+                                    </select>
                                 </div>
                             );
                         })}
                     </div>
-                )}
 
-                {bridgeStatus && (
-                    <div style={{ marginTop: '6px', fontSize: '10px', fontFamily: MONO, color: bridgeStatus.startsWith('!') ? '#FF6B9D' : '#00E5FF', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                        {bridgeStatus}
+                    {/* Preferred Phone Models (shown once paired device reports capabilities) */}
+                    {snap.connected && peer && (peer.llmEngines.length > 0 || peer.imageModels.length > 0 || peer.ttsVoices.length > 0) && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '8px' }}>
+                            <div style={{ fontSize: '9.5px', fontWeight: 700, color: '#00FF9D' }}>&gt; PREFERRED_PHONE_MODELS</div>
+                            {peer.llmEngines.length > 0 && (
+                                <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
+                                    Phone LLM Engine
+                                    <select
+                                        value={cfg.selectedMobileLlm || ''}
+                                        onChange={(e) => patchCfg({ selectedMobileLlm: e.target.value })}
+                                        style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
+                                    >
+                                        <option value="">Active on Phone (Auto)</option>
+                                        {peer.llmEngines.map((m) => (
+                                            <option key={m} value={m}>{m}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
+                            {peer.imageModels.length > 0 && (
+                                <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
+                                    Phone Image Model
+                                    <select
+                                        value={cfg.selectedMobileImage || ''}
+                                        onChange={(e) => patchCfg({ selectedMobileImage: e.target.value })}
+                                        style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
+                                    >
+                                        <option value="">Active on Phone (Auto)</option>
+                                        {peer.imageModels.map((m) => (
+                                            <option key={m} value={m}>{m}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
+                            {peer.ttsVoices.length > 0 && (
+                                <label style={{ fontSize: '9px', color: 'rgba(235,244,250,0.65)' }}>
+                                    Phone TTS Voice
+                                    <select
+                                        value={cfg.selectedMobileTts || ''}
+                                        onChange={(e) => patchCfg({ selectedMobileTts: e.target.value })}
+                                        style={{ ...INPUT_STYLE, marginTop: '3px', padding: '5px 6px', fontSize: '9.5px' }}
+                                    >
+                                        <option value="">Default Voice (Auto)</option>
+                                        {peer.ttsVoices.map((v) => (
+                                            <option key={v.id} value={v.id}>{v.name}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* ── LIVE TELEMETRY LOG ───────────────────────────────────────── */}
+            <div style={CARD_STYLE}>
+                <button
+                    type="button"
+                    onClick={() => setShowLogs((v) => !v)}
+                    style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#00E5FF', fontFamily: MONO, fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.08em' }}
+                >
+                    <span>&gt; BRIDGE_TELEMETRY ({logs.length})</span>
+                    <span>{showLogs ? '▼' : '▶'}</span>
+                </button>
+                {showLogs && (
+                    <div style={{ maxHeight: '140px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px', padding: '6px', background: 'rgba(0,0,0,0.4)', borderRadius: '4px', border: '1px solid rgba(255,255,255,0.06)' }}>
+                        {logs.length === 0 ? (
+                            <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.5)' }}>
+                                Idle — waiting for mobile pairing or sync activity...
+                            </div>
+                        ) : (
+                            logs.slice(-25).reverse().map((entry, idx) => (
+                                <div key={idx} style={{ fontSize: '9.2px', color: '#EBE3D6', lineHeight: 1.35, borderBottom: '1px solid rgba(255,255,255,0.04)', paddingBottom: '3px' }}>
+                                    <span style={{ color: '#00FF9D', marginRight: '6px' }}>[{entry.time}]</span>
+                                    {entry.text}
+                                </div>
+                            ))
+                        )}
                     </div>
                 )}
             </div>
+
+            {/* ── SAVED CONNECTIONS (Multi-Hub Failover) ───────────────────── */}
+            <div style={{ ...CARD_STYLE, borderColor: 'rgba(181, 51, 255, 0.28)' }}>
+                <button
+                    type="button"
+                    onClick={() => setShowSavedConns((v) => !v)}
+                    style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#D580FF', fontFamily: MONO, fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.08em' }}
+                >
+                    <span>&gt; SAVED_CONNECTIONS ({savedConns.length})</span>
+                    <span>{showSavedConns ? '▼' : '▶'}</span>
+                </button>
+                {showSavedConns && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                            <input
+                                type="text"
+                                value={uriInput}
+                                onChange={(e) => setUriInput(e.target.value)}
+                                placeholder="Paste gachachat://pair?... link"
+                                style={{ ...INPUT_STYLE, flex: 1, fontSize: '10px' }}
+                            />
+                            <button type="button" style={BTN_BASE} onClick={handleImportUri}>PAIR</button>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '5px' }}>
+                            <input type="text" placeholder="Name" value={newConnName} onChange={(e) => setNewConnName(e.target.value)} style={{ ...INPUT_STYLE, fontSize: '10px' }} />
+                            <input type="text" placeholder="IP or mqtt-bridge" value={newConnHost} onChange={(e) => setNewConnHost(e.target.value)} style={{ ...INPUT_STYLE, fontSize: '10px' }} />
+                            <button type="button" style={VIOLET_BTN} onClick={handleQuickAddConnection}>+ ADD</button>
+                        </div>
+                        {savedConns.map((conn) => (
+                            <div key={conn.id} style={{ padding: '8px', borderRadius: '6px', border: '1px solid rgba(181,51,255,0.25)', background: 'rgba(0,0,0,0.35)', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                                {renamingId === conn.id ? (
+                                    <div style={{ display: 'flex', gap: '4px' }}>
+                                        <input
+                                            type="text"
+                                            value={renameDraft}
+                                            onChange={(e) => setRenameDraft(e.target.value)}
+                                            style={{ ...INPUT_STYLE, flex: 1, padding: '4px 6px', fontSize: '10px' }}
+                                            autoFocus
+                                        />
+                                        <button
+                                            type="button"
+                                            style={{ ...GREEN_BTN, padding: '4px 7px', fontSize: '9px' }}
+                                            onClick={() => {
+                                                if (renameDraft.trim()) patchCfg((prev) => ({ ...prev, bridgeConnections: renameBridgeConnection(prev.bridgeConnections, conn.id, renameDraft) }));
+                                                setRenamingId('');
+                                            }}
+                                        >
+                                            SAVE
+                                        </button>
+                                        <button type="button" style={{ ...BTN_BASE, padding: '4px 7px', fontSize: '9px' }} onClick={() => setRenamingId('')}>CANCEL</button>
+                                    </div>
+                                ) : (
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                                        <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#00E5FF', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{conn.name}</span>
+                                        <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
+                                            {!webMode && (
+                                                <button
+                                                    type="button"
+                                                    style={{ ...GREEN_BTN, padding: '3px 6px', fontSize: '8.5px' }}
+                                                    onClick={() => {
+                                                        const ranked = rankRoutesForPlatform(conn.routes || [], { isSecureHttps: false });
+                                                        const rt = ranked[0] || conn.routes?.[0];
+                                                        if (rt) {
+                                                            webBridgeHub.connectClient({
+                                                                host: rt.host,
+                                                                port: rt.port || 8794,
+                                                                pairingCode: conn.pairingCode || '',
+                                                                routeType: rt.type,
+                                                                hostName: conn.name,
+                                                            }, { silent: false });
+                                                        }
+                                                    }}
+                                                >
+                                                    USE
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                style={{ ...BTN_BASE, padding: '3px 6px', fontSize: '8.5px' }}
+                                                onClick={() => { setRenamingId(conn.id); setRenameDraft(conn.name || ''); }}
+                                            >
+                                                RENAME
+                                            </button>
+                                            <button
+                                                type="button"
+                                                style={{ ...PINK_BTN, padding: '3px 6px', fontSize: '8.5px' }}
+                                                onClick={() => patchCfg((prev) => ({ ...prev, bridgeConnections: removeBridgeConnection(prev.bridgeConnections, conn.id) }))}
+                                            >
+                                                DEL
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                                {(conn.routes || []).map((r, rIdx) => (
+                                    <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9px', color: 'rgba(235,244,250,0.6)' }}>
+                                        <span>[{ROUTE_LABELS[r.type] || r.type}] {r.host}:{r.port}</span>
+                                        <div style={{ display: 'flex', gap: '3px' }}>
+                                            {rIdx > 0 && (
+                                                <button type="button" style={{ ...BTN_BASE, padding: '1px 5px', fontSize: '8px' }} onClick={() => patchCfg((prev) => ({ ...prev, bridgeConnections: prev.bridgeConnections.map((c) => (c.id === conn.id ? reorderBridgeRoute(c, r.id, -1) : c)) }))}>↑</button>
+                                            )}
+                                            {rIdx < conn.routes.length - 1 && (
+                                                <button type="button" style={{ ...BTN_BASE, padding: '1px 5px', fontSize: '8px' }} onClick={() => patchCfg((prev) => ({ ...prev, bridgeConnections: prev.bridgeConnections.map((c) => (c.id === conn.id ? reorderBridgeRoute(c, r.id, 1) : c)) }))}>↓</button>
+                                            )}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </div>
+
+            {/* ── SOULSYNC v2 (Off-Link Cloud Snapshot) ────────────────────── */}
+            <div style={CARD_STYLE}>
+                <button
+                    type="button"
+                    onClick={() => setShowSoulCloud((v) => !v)}
+                    style={{ background: 'transparent', border: 'none', padding: 0, cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', color: '#00E5FF', fontFamily: MONO, fontSize: '10.5px', fontWeight: 800, letterSpacing: '0.08em' }}
+                >
+                    <span>{tr('soulsync_v2_title', '> SOULSYNC_V2 // OFF-LINK_CLOUD_SYNC')}</span>
+                    <span>{showSoulCloud ? '▼' : '▶'}</span>
+                </button>
+                {showSoulCloud && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ fontSize: '9.5px', color: 'rgba(235,244,250,0.6)', lineHeight: 1.4 }}>
+                            {tr('soulsync_v2_desc', '// Non-destructive AES-256-GCM v2 snapshot across all 4 apps. Full untruncated memories + opaque gamification extensions.')}
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                            <input
+                                type="text"
+                                value={cfg.syncCode}
+                                onChange={(e) => patchCfg({ syncCode: e.target.value })}
+                                placeholder="SOUL-XXXX-XXXX"
+                                style={{ ...INPUT_STYLE, flex: 1 }}
+                            />
+                            <button type="button" onClick={handleGenerateSoulCode} style={VIOLET_BTN}>GEN</button>
+                            <button
+                                type="button"
+                                onClick={async () => {
+                                    if (!cfg.syncCode) return;
+                                    const ok = await copyText(cfg.syncCode);
+                                    setSyncStatus(ok ? `> COPIED ${cfg.syncCode}` : '! Copy failed.');
+                                }}
+                                style={BTN_BASE}
+                            >
+                                COPY
+                            </button>
+                        </div>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                            <button type="button" disabled={syncBusy} onClick={handlePushSouls} style={{ ...BTN_BASE, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
+                                {syncBusy ? '...' : `PUSH SOULS (${charCount})`}
+                            </button>
+                            <button type="button" disabled={syncBusy} onClick={handlePullSouls} style={{ ...PINK_BTN, flex: 1, opacity: syncBusy ? 0.55 : 1 }}>
+                                {syncBusy ? '...' : 'PULL & MERGE'}
+                            </button>
+                        </div>
+                        {syncStatus && (
+                            <div style={{ fontSize: '9.5px', color: syncStatus.startsWith('!') ? '#FF6B9D' : '#00E5FF', lineHeight: 1.4, wordBreak: 'break-word' }}>
+                                {syncStatus}
+                            </div>
+                        )}
+                        {cfg.lastSyncAt > 0 && (
+                            <div style={{ fontSize: '9px', color: 'rgba(235,244,250,0.48)' }}>
+                                Last SoulSync: {new Date(cfg.lastSyncAt).toLocaleString()}
+                            </div>
+                        )}
+                    </div>
+                )}
+            </div>
+
+            {showQrScanner && (
+                <QrScannerModal
+                    onClose={() => setShowQrScanner(false)}
+                    onPaired={(parsed) => {
+                        setShowQrScanner(false);
+                        applyParsedTarget(parsed, true);
+                    }}
+                />
+            )}
         </div>
     );
 }

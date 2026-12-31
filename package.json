@@ -2,7 +2,7 @@
   "name": "gachaswipe",
   "private": true,
   "license": "AGPL-3.0-or-later",
-  "version": "2.8.3",
+  "version": "2.8.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@layla-network/sdk": "^8.0.2",
+    "jsqr": "^1.4.0",
     "jszip": "^3.10.1",
     "lamejs": "^1.2.1",
     "qrcode-generator": "^2.0.4",

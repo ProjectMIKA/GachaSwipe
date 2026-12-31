@@ -6,6 +6,7 @@ import { CreditsBadge, CreditsModal } from './components/CreditsModal.jsx'; // �
 import { MikaBadge, ProjectMikaModal, PURR_ENGINE_URL } from './components/ProjectMikaModal.jsx'; // ✨ MIKA'S PROJECT M.I.K.A. CHROME (v2.7.92) ✨
 import { CloudSyncPanel } from './components/CloudSyncPanel.jsx'; // ✨ MIKA'S CLOUD SYNC (S2 — Google Drive lane) ✨
 import { SoulSyncBridgePanel } from './components/SoulSyncBridgePanel.jsx'; // ✨ v2.8.0 SOULSYNC v2 + SMART QR / COMPUTE OFFLOAD ✨
+import { webBridgeHub } from './utils/sync/webBridgeHub.js'; // ✨ v2.8.4 BUILT-IN LIVE QR BRIDGE HUB / CLIENT ✨
 import { PawIcon } from './components/Icons.jsx'; // ✨ brand glyph for the PURR launch ad hero ✨
 import { LoadingCard } from './components/LoadingCard.jsx';
 import { ProfileMemoryArchive } from './components/ProfileMemoryArchive.jsx';
@@ -782,7 +783,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 6.1; // ✨ v2.8.3 THE MEMORY BRAID — unified Layla LTM + SQLite Soul Gem sync & translucent HUD
+const TUTORIAL_VERSION = 6.2; // ✨ v2.8.4 THE LIVE BRIDGE — built-in QR Bridge Hub & mobile compute offload
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -889,7 +890,8 @@ function App({ webPlatform = null }) {
             ? window.matchMedia('(min-width: 1025px)').matches
             : false
     ));
-    const [rightHudTab, setRightHudTab] = useState('profile'); // 'profile' | 'api'
+    const [rightHudTab, setRightHudTab] = useState('profile'); // 'profile' | 'bridge' | 'api'
+    const [bridgeSnap, setBridgeSnap] = useState(() => webBridgeHub.getSnapshot());
     const [profileInspectChatId, setProfileInspectChatId] = useState(null);
     const [soulGemTargetId, setSoulGemTargetId] = useState(null);
     const lastMemSyncAtRef = useRef(new Map());
@@ -5888,6 +5890,30 @@ Output strictly inside these XML tags:
     };
 
     const showToast = (msg) => { setToastData({ msg, id: Date.now() }); };
+
+    // ✨ MIKA'S LIVE BRIDGE HUB (WEB) / MOBILE CLIENT (LAYLA) LIFECYCLE ✨
+    const showToastRef = useRef(showToast);
+    showToastRef.current = showToast;
+    useEffect(() => {
+        const unsub = webBridgeHub.subscribe((next) => setBridgeSnap(next));
+        webBridgeHub.bindAppContext({
+            getInbox: () => inboxRef.current || {},
+            setInbox: (nextInbox) => {
+                if (inboxRef.current) inboxRef.current = nextInbox;
+                setInbox(nextInbox);
+            },
+            onToast: (msg) => showToastRef.current?.(msg),
+        });
+        const cfg = webBridgeHub.getConfig();
+        if (webPlatform?.isWeb) {
+            if (cfg.bridgeEnabled !== false) webBridgeHub.startHub();
+        } else if (cfg.autoConnect !== false && cfg.clientTarget?.pairingCode) {
+            webBridgeHub.connectClient(null, { silent: true });
+        }
+        return () => {
+            unsub();
+        };
+    }, [webPlatform?.isWeb]);
     const showAlert = (title, message) => setDialog({ type: 'alert', title, message, onConfirm: () => setDialog(null) });
     const showPrompt = (title, message, defaultVal, onConfirm, multiline = false) => setDialog({ type: 'prompt', title, message, inputVal: defaultVal, multiline, onConfirm: (val) => { setDialog(null); onConfirm(val); }, onCancel: () => setDialog(null) });
     const showConfirm = (title, message, onConfirm) => setDialog({ type: 'confirm', title, message, onConfirm: () => { setDialog(null); onConfirm(); }, onCancel: () => setDialog(null) });
@@ -22788,6 +22814,19 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                     </svg>
                                 )
                             },
+                            {
+                                id: 'BRIDGE',
+                                label: bridgeSnap?.connected ? 'BRIDGE ●' : 'BRIDGE // SYNC',
+                                color: bridgeSnap?.connected ? '#00FF9D' : '#00E5FF',
+                                icon: (
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                        <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                                        <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                                        <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                                        <line x1="12" y1="20" x2="12.01" y2="20" />
+                                    </svg>
+                                )
+                            },
                             ...(ApiMatrixComp ? [{
                                 id: 'API',
                                 label: 'API_UPLINK',
@@ -27760,12 +27799,37 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                         t={t}
                     />
 
-                    {/* ✨ v2.8.0 SOULSYNC v2 + SMART QR / COMPUTE OFFLOAD — 4-app shared lane ✨ */}
-                    <SoulSyncBridgePanel
-                        inbox={inbox}
-                        setInbox={setInbox}
-                        t={t}
-                    />
+                    {/* ✨ v2.8.4 QUICK-JUMP TO BUILT-IN BRIDGE HUB TAB ✨ */}
+                    <div className="list-item" style={{ flexDirection: 'column', alignItems: 'flex-start', border: '1px solid rgba(0, 229, 255, 0.3)', background: 'rgba(0, 229, 255, 0.05)', marginBottom: '12px', gap: '8px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                            <div style={{ fontWeight: 'bold', color: '#00E5FF', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", letterSpacing: '0.1em', fontSize: '11.5px' }}>
+                                &gt; LIVE_BRIDGE_&amp;_SOULSYNC_V2
+                            </div>
+                            <span style={{ fontSize: '9px', fontWeight: 800, fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", color: bridgeSnap?.connected ? '#00FF9D' : 'rgba(235,244,250,0.55)' }}>
+                                {bridgeSnap?.connected ? '● LINKED' : (webPlatform?.isWeb && bridgeSnap?.listening ? '● RELAY ON' : '○ STANDBY')}
+                            </span>
+                        </div>
+                        <div style={{ fontSize: '10px', color: 'var(--text-dim)', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", lineHeight: 1.4 }}>
+                            {webPlatform?.isWeb
+                                ? '// Scan QR from GachaSwipe or GachaChat to sync memories & offload LLM / Image / TTS to your phone.'
+                                : '// Scan QR from GachaSwipe.com or VS Code Den to link your phone for sync & compute offload.'}
+                        </div>
+                        <button
+                            className="btn btn-outline"
+                            style={{ width: '100%', padding: '9px', borderRadius: '4px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '10.5px', fontWeight: 'bold', borderColor: '#00E5FF', color: '#00E5FF', background: 'rgba(0, 229, 255, 0.1)' }}
+                            onClick={() => {
+                                if (isDesktopLayout) {
+                                    handleSaveSession(true, false, false);
+                                    setAppState('swipe');
+                                    setRightHudTab('bridge');
+                                } else {
+                                    setActiveSettingsTab('BRIDGE');
+                                }
+                            }}
+                        >
+                            {webPlatform?.isWeb ? '📡 OPEN BRIDGE HUB & QR CODE' : '📡 OPEN BRIDGE & QR SCANNER'}
+                        </button>
+                    </div>
 
                     <button className="btn btn-outline" style={{ width: '100%', padding: '12px', marginBottom: '12px', background: 'rgba(255, 51, 51, 0.05)', borderColor: '#FF3333', color: '#FF3333', fontWeight: 'bold', borderRadius: '4px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: '11px', letterSpacing: '0.05em' }} onClick={handleWipeAllData}>
                         {t('btn_nuclear_wipe', '[!] NUCLEAR_WIPE_ALL_DATA [!]')}
@@ -27891,6 +27955,18 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                         <span style={{ color: 'var(--text-dim)' }}>{t('host_version', 'HOST_VERSION:')}</span>
                         <span style={{ color: laylaAppVersion ? '#00E5FF' : '#FF3333', fontWeight: 'bold' }}>{laylaAppVersion ? `LAYLA v${laylaAppVersion}${/a(?:lpha)?\d|beta|rc/i.test(laylaAppVersion) ? ' • ALPHA' : ' • STABLE'}` : 'UNKNOWN / LEGACY'}</span>
                     </div>
+                        </div>
+                    )}
+
+                    {effectiveSettingsTab === 'BRIDGE' && (
+                        <div style={{ width: '100%', paddingBottom: '24px' }}>
+                            <SoulSyncBridgePanel
+                                inbox={inbox}
+                                setInbox={setInbox}
+                                t={t}
+                                isWeb={Boolean(webPlatform?.isWeb)}
+                                showToast={showToast}
+                            />
                         </div>
                     )}
 
@@ -28059,6 +28135,24 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
                                 {hasUnreadMessages && (
                                     <span style={{ position: 'absolute', top: '2px', right: '0px', width: '10px', height: '10px', backgroundColor: '#00E5FF', borderRadius: '50%', border: '2px solid var(--card)', boxShadow: '0 0 8px #00E5FF', animation: 'csd-pulse 1.5s infinite' }}></span>
+                                )}
+                            </button>
+                        )}
+                        {!isDesktopLayout && (
+                            <button
+                                className="header-icon-btn"
+                                onClick={() => { setActiveSettingsTab('BRIDGE'); setAppState('settings'); }}
+                                title="Bridge & Sync Hub"
+                                style={{ color: bridgeSnap?.connected ? '#00FF9D' : '#00E5FF', position: 'relative' }}
+                            >
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M5 12.55a11 11 0 0 1 14.08 0" />
+                                    <path d="M1.42 9a16 16 0 0 1 21.16 0" />
+                                    <path d="M8.53 16.11a6 6 0 0 1 6.95 0" />
+                                    <line x1="12" y1="20" x2="12.01" y2="20" />
+                                </svg>
+                                {bridgeSnap?.connected && (
+                                    <span style={{ position: 'absolute', top: '2px', right: '0px', width: '8px', height: '8px', backgroundColor: '#00FF9D', borderRadius: '50%', boxShadow: '0 0 8px #00FF9D' }} />
                                 )}
                             </button>
                         )}
@@ -37063,6 +37157,20 @@ Output STRICTLY in XML format:
         if (appState === 'tape-library') return renderTapeLibrary();
         if (appState === 'tts-forge') return renderTtsForge();
 
+        if (rightHudTab === 'bridge') {
+            return (
+                <div style={{ padding: '14px 12px 24px 12px' }}>
+                    <SoulSyncBridgePanel
+                        inbox={inbox}
+                        setInbox={setInbox}
+                        t={t}
+                        isWeb={Boolean(webPlatform?.isWeb)}
+                        showToast={showToast}
+                    />
+                </div>
+            );
+        }
+
         const ApiMatrixComp = (webPlatform?.isWeb && webPlatform?.ApiMatrixComponent) ? webPlatform.ApiMatrixComponent : null;
         if (rightHudTab === 'api' && ApiMatrixComp) {
             return (
@@ -37202,9 +37310,11 @@ Output STRICTLY in XML format:
                                     ? 'TAPE_ARCHIVE'
                                     : appState === 'tts-forge'
                                         ? 'TTS_FORGE'
-                                        : (rightHudTab === 'api' && webPlatform?.isWeb && webPlatform?.ApiMatrixComponent)
-                                            ? 'API_MATRIX'
-                                            : 'PROFILE';
+                                        : rightHudTab === 'bridge'
+                                            ? 'BRIDGE_HUB'
+                                            : (rightHudTab === 'api' && webPlatform?.isWeb && webPlatform?.ApiMatrixComponent)
+                                                ? 'API_MATRIX'
+                                                : 'PROFILE';
 
     const desktopSubViewLabel = gachaFansActive
         ? 'GACHAFANS_PORTAL'
@@ -40371,9 +40481,11 @@ Output STRICTLY in XML format:
                             ? 'session'
                             : appState === 'settings'
                                 ? 'settings'
-                                : (rightHudTab === 'api' && webPlatform?.isWeb && webPlatform?.ApiMatrixComponent)
-                                    ? 'api'
-                                    : 'profile'
+                                : rightHudTab === 'bridge'
+                                    ? 'bridge'
+                                    : (rightHudTab === 'api' && webPlatform?.isWeb && webPlatform?.ApiMatrixComponent)
+                                        ? 'api'
+                                        : 'profile'
                     }
                     onSelectNavTab={(tabId) => {
                         if (gachaFansActive) {
@@ -40398,6 +40510,9 @@ Output STRICTLY in XML format:
                         } else if (tabId === 'settings') {
                             setAppState('settings');
                             setRightHudTab('profile');
+                        } else if (tabId === 'bridge') {
+                            setAppState('swipe');
+                            setRightHudTab('bridge');
                         } else if (tabId === 'api') {
                             setAppState('swipe');
                             setRightHudTab('api');
@@ -40440,6 +40555,8 @@ Output STRICTLY in XML format:
                         }
                     }}
                     showApiTab={Boolean(webPlatform?.isWeb && webPlatform?.ApiMatrixComponent)}
+                    showBridgeTab={true}
+                    bridgeConnected={Boolean(bridgeSnap?.connected)}
                     lockRightBodyScroll={Boolean(
                         gachaFansActive ||
                         isGachaFansHubActive ||
