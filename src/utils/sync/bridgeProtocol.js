@@ -719,6 +719,8 @@ export function mergeCharactersNonDestructive(localChar, remoteChar) {
         alternate_greetings: dedupeStrings([...(localChar.alternate_greetings || []), ...(remoteChar.alternate_greetings || [])]),
         tags: dedupeStrings([...(localChar.tags || []), ...(remoteChar.tags || [])]),
         defaultOutfits: dedupeStrings([...(localChar.defaultOutfits || []), ...(remoteChar.defaultOutfits || [])]),
+        growthTraits: dedupeStrings([...(localChar.growthTraits || []), ...(remoteChar.growthTraits || [])]).slice(-6),
+        bond: (localChar.bond || remoteChar.bond) ? { ...(older.bond || {}), ...(newer.bond || {}) } : undefined,
         meowRoutine: newer.meowRoutine || older.meowRoutine || null,
         meowClosetOverride: newer.meowClosetOverride || older.meowClosetOverride || '',
         liveLocation,

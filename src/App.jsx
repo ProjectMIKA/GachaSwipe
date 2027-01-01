@@ -74,6 +74,9 @@ import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { DesktopShell } from './components/DesktopShell.jsx';
 import { DatingProfileHUD } from './components/DatingProfileHUD.jsx';
 import { SoulGemModal } from './modules/SoulGem/index.js';
+import { matchLorebookEntries, normalizeLoreEntry, buildEpisodeCompilePrompt, parseEpisodeCompileResponse } from './utils/lorebookEngine.js';
+import { arbitrateAutoRecall } from './utils/recallArbiter.js';
+import { buildSoulBirthPrompt, parseSoulBirthResponse, buildFallbackSoulBirthCard, buildReciprocalOriginNpcLore } from './utils/soulBirthEngine.js';
 
 // ------------------------------------------------------------
 // ✨ MIKA'S PULSE_SEARCH DESIRE ENGINE (module constants) ✨
@@ -783,7 +786,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 6.3; // ✨ v2.8.5 THE SYNC & BRIDGE DECK — unified SYNC & BRIDGE tab, Bridge Standby Deck & Den soul sync
+const TUTORIAL_VERSION = 7.0; // ✨ v2.9.0 THE LIVING SOUL — typed Lorebook (NPC/Location/Episode/Canon), Soul Birth Ceremony, Recall Arbiter, Heart Page & Bond notes
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -1470,6 +1473,7 @@ function App({ webPlatform = null }) {
     // every subsequent image (Master's reuse law); scene change or daypart rollover =
     // new key = re-dress. Fail-closed: no fresh cache → the legacy env path, byte-identical.
     const sceneCacheRef = useRef(null);
+    const loreTimersByChatRef = useRef(new Map());
     const sceneBuildInFlightRef = useRef(false);
 
     // Place resolution mirrors the CATEGORY C graft priority so the cache key always
@@ -15415,6 +15419,53 @@ CRITICAL RULES:
                 injectedMemoryStrings = [relevantMemory];
                 if (stateRef.current.enablePrefixCache === false) {
                     memoryContext = `\n\n[RELEVANT MEMORIES OF ${activeUserName}]\n` + injectedMemoryStrings.map(m => `- ${m}`).join('\n');
+                }
+            }
+
+            // ✨ THE LIVING SOUL — Unified Cross-Layer Recall Arbiter (Lore + rare Journal + Memories) ✨
+            const rawLore = Array.isArray(chatData?.lorebook) ? chatData.lorebook : [];
+            const rawJournal = Array.isArray(chatData?.journal) ? chatData.journal : [];
+            if (rawLore.length > 0 || rawJournal.length > 0 || waifu?.growthTraits?.length || waifu?.bond?.dynamic) {
+                const allChars = Object.values(inboxRef.current || {})
+                    .filter((ch) => ch && !ch.isGroup && ch.waifu)
+                    .map((ch) => ({ ...ch.waifu, id: ch.waifu.id || ch.id }));
+                const prevTimers = loreTimersByChatRef.current.get(chatId) || null;
+                const loreRes = rawLore.length > 0
+                    ? matchLorebookEntries(rawLore, cleanHistory, {
+                        timerState: prevTimers,
+                        allCharacters: allChars,
+                        scanDepth: 6,
+                        maxMatches: 3,
+                        maxChars: 900,
+                    })
+                    : { matched: [], nextTimerState: prevTimers };
+                if (loreRes.nextTimerState) loreTimersByChatRef.current.set(chatId, loreRes.nextTimerState);
+                const lastQ = lastUserMsg.toLowerCase();
+                const journalHits = lastQ.length >= 6
+                    ? rawJournal
+                        .filter((j) => j && !/heart\s*page/i.test(String(j.title || j.id || '')))
+                        .filter((j) => {
+                            const txt = String(j.content || j.text || '').toLowerCase();
+                            return txt && lastQ.split(/\s+/).filter((w) => w.length >= 5).some((w) => txt.includes(w));
+                        })
+                        .slice(0, 1)
+                        .map((j) => ({ id: j.id, uid: j.id, text: String(j.content || j.text || '').trim() }))
+                    : [];
+                const activeContextText = cleanHistory.slice(-10).map((m) => String(m?.content || '')).join('\n');
+                const arbitrated = arbitrateAutoRecall({
+                    loreHits: (loreRes.matched || []).map((e) => ({ ...e, text: `${e.name}: ${e.content}` })),
+                    journalHits,
+                    memoryHits: relevantMemory ? [{ id: 'rag_top', text: relevantMemory }] : [],
+                    activeContextText,
+                    maxTotalChars: 1800,
+                });
+                const livingParts = [];
+                if (waifu?.bond?.dynamic) livingParts.push(`[BOND: ${waifu.bond.dynamic}${waifu.bond.trustTone ? ` | ${waifu.bond.trustTone}` : ''}${waifu.bond.currentBeat ? ` | Beat: ${waifu.bond.currentBeat}` : ''}]`);
+                if (Array.isArray(waifu?.growthTraits) && waifu.growthTraits.length > 0) livingParts.push(`[EARNED TRAITS: ${waifu.growthTraits.slice(0, 6).join(', ')}]`);
+                if (arbitrated.lore.length > 0) livingParts.push(`[LOREBOOK]\n${arbitrated.lore.map((e) => `- ${e.text}`).join('\n')}`);
+                if (arbitrated.journal.length > 0) livingParts.push(`[PERSONAL_JOURNAL_ECHO]\n${arbitrated.journal.map((j) => `- ${j.text}`).join('\n')}`);
+                if (livingParts.length > 0) {
+                    memoryContext = `${memoryContext}\n\n${livingParts.join('\n\n')}`;
                 }
             }
         } catch (e) { console.error("Smart Memory Error", e); }
@@ -39834,6 +39885,8 @@ Output STRICTLY in XML format:
                     memories={inbox[soulGemTargetId]?.memories || []}
                     journal={inbox[soulGemTargetId]?.journal || []}
                     lorebook={inbox[soulGemTargetId]?.lorebook || []}
+                    dimEchoes={inbox[soulGemTargetId]?.dimEchoes || []}
+                    castSparks={inbox[soulGemTargetId]?.castSparks || []}
                     syncScore={inbox[soulGemTargetId]?.sync || 0}
                     sparkTokens={sparkTokens}
                     onAddMemory={async (fact, keywords = []) => {
@@ -39910,12 +39963,27 @@ Output STRICTLY in XML format:
                             return { ...prev, [soulGemTargetId]: { ...cur, journal: (cur.journal || []).filter((j) => j?.id !== jId) } };
                         });
                     }}
-                    onAddLore={({ keys, content }) => {
-                        const entry = { id: `lore_${Date.now().toString(36)}`, keys, content, enabled: true, ts: Date.now() };
+                    onAddLore={(rawEntry) => {
+                        const norm = normalizeLoreEntry(rawEntry) || { id: `lore_${Date.now().toString(36)}`, keys: rawEntry?.keys || [], content: rawEntry?.content || '', enabled: true, ts: Date.now() };
+                        const entry = { ...norm, ts: Date.now() };
                         setInbox((prev) => {
                             const cur = prev[soulGemTargetId];
                             if (!cur) return prev;
                             return { ...prev, [soulGemTargetId]: { ...cur, lorebook: [entry, ...(Array.isArray(cur.lorebook) ? cur.lorebook : [])] } };
+                        });
+                    }}
+                    onUpdateLore={(updatedEntry) => {
+                        const norm = normalizeLoreEntry(updatedEntry) || updatedEntry;
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return {
+                                ...prev,
+                                [soulGemTargetId]: {
+                                    ...cur,
+                                    lorebook: (cur.lorebook || []).map((l) => (l?.id === norm?.id ? { ...l, ...norm, updatedAt: Date.now() } : l)),
+                                },
+                            };
                         });
                     }}
                     onDeleteLore={(lId) => {
@@ -39924,6 +39992,208 @@ Output STRICTLY in XML format:
                             if (!cur) return prev;
                             return { ...prev, [soulGemTargetId]: { ...cur, lorebook: (cur.lorebook || []).filter((l) => l?.id !== lId) } };
                         });
+                    }}
+                    onUpdateHeartPage={(content) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            const list = Array.isArray(cur.journal) ? cur.journal : [];
+                            const idx = list.findIndex((j) => /heart\s*page/i.test(String(j?.title || j?.id || '')));
+                            const entry = { id: idx >= 0 ? list[idx].id : 'heart_page', title: 'Heart Page', content: String(content || '').trim(), text: String(content || '').trim(), ts: Date.now() };
+                            const nextJ = idx >= 0 ? list.map((j, i) => (i === idx ? entry : j)) : [entry, ...list];
+                            return { ...prev, [soulGemTargetId]: { ...cur, journal: nextJ } };
+                        });
+                    }}
+                    onReflectHeartPage={async () => {
+                        const cur = inboxRef.current?.[soulGemTargetId] || inbox[soulGemTargetId];
+                        if (!cur?.waifu || !isOobSupported()) return { ok: false };
+                        const recent = (cur.journal || []).slice(0, 6).map((j) => String(j?.content || j?.text || '').slice(0, 180)).join('\n');
+                        const res = await askOutOfBand('heartReflect', `Summarize ${cur.waifu.name}'s current core emotional baseline as a 2-sentence 1st-person Heart Page based on these journal entries:\n${recent || '(no entries yet)'}\nReply with ONLY the 1st-person text.`, { rawReply: true });
+                        const text = String(res?.raw || res?.data || '').trim().slice(0, 420);
+                        if (!res?.ok || !text) return { ok: false };
+                        setInbox((prev) => {
+                            const c = prev[soulGemTargetId];
+                            if (!c) return prev;
+                            const list = Array.isArray(c.journal) ? c.journal : [];
+                            const idx = list.findIndex((j) => /heart\s*page/i.test(String(j?.title || j?.id || '')));
+                            const entry = { id: idx >= 0 ? list[idx].id : 'heart_page', title: 'Heart Page', content: text, text, ts: Date.now() };
+                            return { ...prev, [soulGemTargetId]: { ...c, journal: idx >= 0 ? list.map((j, i) => (i === idx ? entry : j)) : [entry, ...list] } };
+                        });
+                        return { ok: true, content: text };
+                    }}
+                    onUpdateGrowthTraits={(traits) => {
+                        const clean = Array.from(new Set((Array.isArray(traits) ? traits : []).map((t) => String(t || '').trim()).filter(Boolean))).slice(0, 6);
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur?.waifu) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, waifu: { ...cur.waifu, growthTraits: clean } } };
+                        });
+                    }}
+                    onUpdateBond={(bondPatch) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur?.waifu) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, waifu: { ...cur.waifu, bond: { ...(cur.waifu.bond || {}), ...(bondPatch || {}) } } } };
+                        });
+                    }}
+                    onPromoteDimEcho={(echoId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            const target = (cur.dimEchoes || []).find((e) => e?.id === echoId);
+                            if (!target) return prev;
+                            const jEntry = { id: `jrn_${Date.now().toString(36)}`, content: target.text, text: target.text, ts: Date.now() };
+                            return {
+                                ...prev,
+                                [soulGemTargetId]: {
+                                    ...cur,
+                                    dimEchoes: (cur.dimEchoes || []).filter((e) => e?.id !== echoId),
+                                    journal: [jEntry, ...(cur.journal || [])],
+                                },
+                            };
+                        });
+                    }}
+                    onDismissDimEcho={(echoId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, dimEchoes: (cur.dimEchoes || []).filter((e) => e?.id !== echoId) } };
+                        });
+                    }}
+                    onPromoteCastSpark={(sparkId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            const target = (cur.castSparks || []).find((s) => s?.id === sparkId);
+                            if (!target) return prev;
+                            const normNpc = normalizeLoreEntry({
+                                category: 'npc',
+                                name: target.name,
+                                keys: [String(target.name || '').toLowerCase()],
+                                content: [target.role, target.relationshipToChar, target.currentArc].filter(Boolean).join('. ') || `Recurring character: ${target.name}`,
+                                npcProfile: {
+                                    role: target.role || '',
+                                    relationshipToChar: target.relationshipToChar || '',
+                                    personality: target.personality || '',
+                                    coreAppearance: target.coreAppearance || '',
+                                    defaultOutfit: target.defaultOutfit || '',
+                                    currentArc: target.currentArc || '',
+                                    facts: Array.isArray(target.facts) ? target.facts : [],
+                                    linkedCharacterId: '',
+                                },
+                            });
+                            return {
+                                ...prev,
+                                [soulGemTargetId]: {
+                                    ...cur,
+                                    castSparks: (cur.castSparks || []).filter((s) => s?.id !== sparkId),
+                                    lorebook: normNpc ? [normNpc, ...(cur.lorebook || [])] : (cur.lorebook || []),
+                                },
+                            };
+                        });
+                    }}
+                    onDismissCastSpark={(sparkId) => {
+                        setInbox((prev) => {
+                            const cur = prev[soulGemTargetId];
+                            if (!cur) return prev;
+                            return { ...prev, [soulGemTargetId]: { ...cur, castSparks: (cur.castSparks || []).filter((s) => s?.id !== sparkId) } };
+                        });
+                    }}
+                    onArchiveEpisode={async () => {
+                        const cur = inboxRef.current?.[soulGemTargetId] || inbox[soulGemTargetId];
+                        if (!cur?.waifu || !isOobSupported()) return { ok: false };
+                        const msgs = Array.isArray(cur.messages) ? cur.messages : [];
+                        if (msgs.length < 4) return { ok: false };
+                        const excerpt = msgs.slice(-24).map((m) => `${m.role === 'user' ? 'User' : cur.waifu.name}: ${String(m.content || '').slice(0, 240)}`).join('\n');
+                        const existingEps = (cur.lorebook || []).filter((l) => l?.category === 'episode').map((l) => l.name);
+                        const { systemPrompt, prompt } = buildEpisodeCompilePrompt({ charName: cur.waifu.name, userName: 'Master', recentExcerpt: excerpt, locationHint: cur.waifu.live_location?.place || '', existingEpisodeNames: existingEps });
+                        const res = await askOutOfBand('episodeCompile', `${systemPrompt}\n\n${prompt}`, { rawReply: true });
+                        const parsed = res?.ok ? parseEpisodeCompileResponse(String(res.raw || res.data || '')) : null;
+                        if (!parsed?.shouldCreate) return { ok: false };
+                        const epEntry = normalizeLoreEntry({
+                            category: 'episode',
+                            name: parsed.name,
+                            keys: parsed.keys,
+                            secondaryKeys: parsed.secondaryKeys,
+                            content: parsed.content,
+                            episodeMeta: { threadId: soulGemTargetId, date: new Date().toISOString().slice(0, 10), cast: parsed.cast, location: parsed.location },
+                        });
+                        if (epEntry) {
+                            setInbox((prev) => {
+                                const c = prev[soulGemTargetId];
+                                if (!c) return prev;
+                                return { ...prev, [soulGemTargetId]: { ...c, lorebook: [epEntry, ...(c.lorebook || [])] } };
+                            });
+                        }
+                        return { ok: true, entry: epEntry };
+                    }}
+                    onGenerateNpcPortrait={async ({ prompt, negativePrompt, onProgress }) => {
+                        const sdk = layla || stateRef.current?.layla || null;
+                        if (!sdk?.images?.generateImage) throw new Error('Image generator is unavailable.');
+                        const imgUrl = await sdk.images.generateImage(prompt, (s) => onProgress?.(s), negativePrompt || undefined, getImageModelId());
+                        if (!imgUrl) throw new Error('Empty image returned.');
+                        return imgUrl;
+                    }}
+                    onPromoteNpcToCharacter={async ({ loreEntry, portraitDataUrl, onProgress }) => {
+                        const originChatId = soulGemTargetId;
+                        const originChat = inboxRef.current?.[originChatId] || inbox[originChatId];
+                        if (!originChat?.waifu || !loreEntry) return { ok: false, error: 'Origin character missing.' };
+                        onProgress?.('forging');
+                        const { systemPrompt, prompt } = buildSoulBirthPrompt({ npcEntry: loreEntry, originCharacter: originChat.waifu, userName: 'Master', recentContext: (originChat.messages || []).slice(-10).map((m) => String(m?.content || '').slice(0, 200)).join('\n') });
+                        let forged = null;
+                        if (isOobSupported()) {
+                            try {
+                                const res = await askOutOfBand('soulBirth', `${systemPrompt}\n\n${prompt}`, { rawReply: true });
+                                if (res?.ok) forged = parseSoulBirthResponse(String(res.raw || res.data || ''), { npcEntry: loreEntry, originCharacter: originChat.waifu });
+                            } catch { /* fallback below */ }
+                        }
+                        if (!forged) forged = buildFallbackSoulBirthCard({ npcEntry: loreEntry, originCharacter: originChat.waifu });
+                        onProgress?.('linking');
+                        const newChatId = `npc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+                        const newWaifu = {
+                            id: newChatId,
+                            name: forged.name,
+                            subtitle: forged.subtitle || '',
+                            description: forged.description || '',
+                            personality: forged.personality || '',
+                            scenario: forged.scenario || '',
+                            first_mes: forged.first_mes || '',
+                            core_appearance: forged.coreAppearance || '',
+                            coreAppearance: forged.coreAppearance || '',
+                            image: portraitDataUrl || '',
+                            avatar: portraitDataUrl || '',
+                            soulColor: forged.soulColor || '#00E5FF',
+                            soulAccent: forged.soulAccent || '#FFD54F',
+                            tags: Array.isArray(forged.tags) ? forged.tags : [],
+                            growthTraits: [],
+                            bond: { dynamic: '', trustTone: '', nicknames: '', sharedRituals: '', currentBeat: '' },
+                        };
+                        const recip = buildReciprocalOriginNpcLore({ originCharacter: originChat.waifu, originRelationshipSummary: forged.originRelationshipSummary });
+                        setInbox((prev) => {
+                            const cur = prev[originChatId];
+                            if (!cur) return prev;
+                            return {
+                                ...prev,
+                                [originChatId]: {
+                                    ...cur,
+                                    lorebook: (cur.lorebook || []).map((l) => (l?.id === loreEntry.id ? { ...l, npcProfile: { ...(l.npcProfile || {}), linkedCharacterId: newChatId }, updatedAt: Date.now() } : l)),
+                                },
+                                [newChatId]: {
+                                    id: newChatId,
+                                    waifu: newWaifu,
+                                    messages: forged.first_mes ? [{ id: `msg_${Date.now().toString(36)}`, role: 'assistant', content: forged.first_mes, ts: Date.now() }] : [],
+                                    memories: [],
+                                    journal: [],
+                                    lorebook: recip ? [recip] : [],
+                                    dimEchoes: [],
+                                    castSparks: [],
+                                    sync: 0,
+                                    affection: 0,
+                                },
+                            };
+                        });
+                        onProgress?.('born');
+                        return { ok: true, characterId: newChatId, name: newWaifu.name, avatarDataUrl: portraitDataUrl || '' };
                     }}
                     onClose={() => setSoulGemTargetId(null)}
                 />

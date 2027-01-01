@@ -147,6 +147,7 @@ export function buildCanonicalSoulCharacterRecord({
     character = {},
     memories = [],
     dimEchoes = [],
+    castSparks = [],
     journal = [],
     lorebook = [],
     soulFiles = [],
@@ -201,6 +202,8 @@ export function buildCanonicalSoulCharacterRecord({
             meowRoutine: character.meowRoutine || null,
             meowClosetOverride: String(character.meowClosetOverride || ''),
             liveLocation: character.liveLocation || null,
+            growthTraits: Array.isArray(character.growthTraits) ? character.growthTraits.slice(0, 6) : [],
+            bond: character.bond && typeof character.bond === 'object' ? { ...character.bond } : null,
         },
         memories: (Array.isArray(memories) ? memories : []).map((m) => {
             if (typeof m === 'string') return { id: '', text: m, fact: m, pinned: false, importance: 3, ts: Date.now() };
@@ -208,6 +211,7 @@ export function buildCanonicalSoulCharacterRecord({
             return { ...m, text: full, fact: full };
         }).filter((m) => m.fact.trim().length > 0),
         dimEchoes: Array.isArray(dimEchoes) ? dimEchoes : [],
+        castSparks: Array.isArray(castSparks) ? castSparks : [],
         journal: Array.isArray(journal) ? journal : [],
         lorebook: Array.isArray(lorebook) ? lorebook : [],
         soulFiles: Array.isArray(soulFiles) ? soulFiles : [],
@@ -260,6 +264,28 @@ function mergeDimEchoesUnion(localE = [], remoteE = []) {
         else byKey.set(k, { ...prev, ...e, hits: Math.max(Number(prev.hits) || 1, Number(e.hits) || 1) });
     }
     return [...byKey.values()];
+}
+
+function mergeCastSparksUnion(localS = [], remoteS = []) {
+    const byKey = new Map();
+    for (const s of [...(Array.isArray(localS) ? localS : []), ...(Array.isArray(remoteS) ? remoteS : [])]) {
+        if (!s || typeof s !== 'object') continue;
+        const name = String(s.name || '').trim();
+        if (!name) continue;
+        const k = normalizeFactKey(name);
+        const prev = byKey.get(k);
+        if (!prev) byKey.set(k, { ...s });
+        else {
+            const facts = Array.from(new Set([...(Array.isArray(prev.facts) ? prev.facts : []), ...(Array.isArray(s.facts) ? s.facts : [])]));
+            byKey.set(k, {
+                ...prev,
+                ...s,
+                hits: Math.max(Number(prev.hits) || 1, Number(s.hits) || 1),
+                facts: facts.slice(-8),
+            });
+        }
+    }
+    return [...byKey.values()].slice(-12);
 }
 
 /**
@@ -325,9 +351,15 @@ export function mergeCanonicalSoulCharacter(localRec, remoteRec) {
             liveLocation,
             meowRoutine: newer.identity?.meowRoutine || older.identity?.meowRoutine || null,
             avatarDataUrl: newer.identity?.avatarDataUrl || older.identity?.avatarDataUrl || '',
+            growthTraits: Array.from(new Set([
+                ...(Array.isArray(older.identity?.growthTraits) ? older.identity.growthTraits : []),
+                ...(Array.isArray(newer.identity?.growthTraits) ? newer.identity.growthTraits : []),
+            ])).slice(-6),
+            bond: { ...(older.identity?.bond || {}), ...(newer.identity?.bond || {}) },
         },
         memories: mergeMemoriesNonDestructive(localRec.memories || [], remoteRec.memories || []),
         dimEchoes: mergeDimEchoesUnion(localRec.dimEchoes || [], remoteRec.dimEchoes || []),
+        castSparks: mergeCastSparksUnion(localRec.castSparks || [], remoteRec.castSparks || []),
         journal: mergeJournalUnion(localRec.journal || [], remoteRec.journal || []),
         lorebook: mergeLoreUnion(localRec.lorebook || [], remoteRec.lorebook || []),
         soulFiles: mergeLoreUnion(localRec.soulFiles || [], remoteRec.soulFiles || []),

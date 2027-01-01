@@ -3,6 +3,7 @@
 // directly from existing GachaSwipe waifu fields via extractSoulIdentityCards.
 
 import { extractSoulIdentityCards } from '../../utils/soulIdentityAdapter.js';
+import { normalizeLoreCategory } from '../../utils/lorebookEngine.js';
 
 export const GS_SOUL_GEM_PALETTES = Object.freeze([
     { id: 'cyber', label: 'Cyber Neon', color: '#00E5FF', accent: '#FF2A85' },
@@ -19,6 +20,9 @@ export function buildGachaSwipeSoulGraph({
     memories = [],
     journal = [],
     lorebook = [],
+    dimEchoes = [],
+    castSparks = [],
+    allCharacters = [],
     syncScore = 0,
     sparkTokens = 0,
 } = {}) {
@@ -29,6 +33,10 @@ export function buildGachaSwipeSoulGraph({
     const memEntries = Array.isArray(memories) ? memories : [];
     const journalEntries = Array.isArray(journal) ? journal : [];
     const loreEntries = Array.isArray(lorebook) ? lorebook : [];
+    const echoEntries = Array.isArray(dimEchoes) ? dimEchoes : [];
+    const sparkEntries = Array.isArray(castSparks) ? castSparks : [];
+    const growthTraits = Array.isArray(w.growthTraits) ? w.growthTraits.filter(Boolean) : [];
+    const bond = w.bond && typeof w.bond === 'object' ? w.bond : {};
 
     const CX = 500;
     const CY = 360;
@@ -93,6 +101,7 @@ export function buildGachaSwipeSoulGraph({
                 { id: 'id_core', kind: 'identity', title: 'Core Identity', content: coreText || '(No core identity fields yet)' },
                 { id: 'id_look', kind: 'identity', title: 'Appearance DNA', content: cards.coreAppearance || '(No appearance DNA locked yet)' },
                 { id: 'id_pers', kind: 'identity', title: 'Personality & Voice', content: cards.personality || cards.description || '(No personality notes yet)' },
+                { id: 'id_traits', kind: 'growth_traits', title: `Growth Traits (${growthTraits.length}/6)`, content: growthTraits.length > 0 ? growthTraits.join(' · ') : '(Earned naturally through rare milestones)' },
             ],
         },
         {
@@ -113,7 +122,7 @@ export function buildGachaSwipeSoulGraph({
             label: 'JOURNAL',
             angle: 30,
             color: '#FFD54F',
-            summary: `${journalEntries.length} chronicle entry(s)`,
+            summary: `${journalEntries.length} chronicle entry(s)${echoEntries.length > 0 ? ` · ${echoEntries.length} echo(es)` : ''}`,
             items: journalEntries.map((j, idx) => ({
                 id: j?.id || `jrnl_${idx}`,
                 kind: 'journal',
@@ -150,17 +159,33 @@ export function buildGachaSwipeSoulGraph({
             label: 'LORE',
             angle: 150,
             color: '#B533FF',
-            summary: `${loreEntries.length} lorebook trigger(s)`,
-            items: loreEntries.map((l, idx) => ({
-                id: l?.id || `lore_${idx}`,
-                kind: 'lore',
-                rawId: l?.id || `lore_${idx}`,
-                title: l?.name || (Array.isArray(l?.keys) && l.keys.length > 0 ? l.keys.join(', ') : `Lore ${idx + 1}`),
-                content: String(l?.content ?? ''),
-                keys: Array.isArray(l?.keys) ? l.keys : [],
-                keywords: Array.isArray(l?.keys) ? l.keys : [],
-                enabled: l?.enabled !== false,
-            })),
+            summary: `${loreEntries.length} lorebook trigger(s)${sparkEntries.length > 0 ? ` · ${sparkEntries.length} spark(s)` : ''}`,
+            items: loreEntries.map((l, idx) => {
+                const cat = normalizeLoreCategory(l?.category);
+                const linkedId = String(l?.npcProfile?.linkedCharacterId || '').trim();
+                const linkedChar = linkedId && Array.isArray(allCharacters)
+                    ? allCharacters.find((x) => x && (x.id === linkedId || x?.waifu?.id === linkedId))
+                    : null;
+                return {
+                    id: l?.id || `lore_${idx}`,
+                    kind: 'lore',
+                    category: cat,
+                    rawId: l?.id || `lore_${idx}`,
+                    title: l?.name || (Array.isArray(l?.keys) && l.keys.length > 0 ? l.keys.join(', ') : `Lore ${idx + 1}`),
+                    content: String(l?.content ?? ''),
+                    keys: Array.isArray(l?.keys) ? l.keys : [],
+                    secondaryKeys: Array.isArray(l?.secondaryKeys) ? l.secondaryKeys : [],
+                    keywords: Array.isArray(l?.keys) ? l.keys : [],
+                    sticky: l?.sticky,
+                    cooldown: l?.cooldown,
+                    enabled: l?.enabled !== false,
+                    linkedCharacterId: linkedId,
+                    linkedCharacterName: linkedChar?.waifu?.name || linkedChar?.name || '',
+                    npcProfile: l?.npcProfile || null,
+                    locationProfile: l?.locationProfile || null,
+                    episodeMeta: l?.episodeMeta || null,
+                };
+            }),
         },
         {
             id: 'bond',
@@ -170,6 +195,18 @@ export function buildGachaSwipeSoulGraph({
             summary: `Sync ${Math.round(Number(syncScore || c.sync || 0))}% · VIP & M.E.O.W.`,
             items: [
                 { id: 'bd_stats', kind: 'bond', title: 'Bond / VIP Stats', content: bondSummary },
+                ...(bond.dynamic || bond.trustTone || bond.currentBeat ? [{
+                    id: 'bd_qual',
+                    kind: 'bond_card',
+                    title: 'Living Relationship Bond',
+                    content: [
+                        bond.dynamic ? `Dynamic: ${bond.dynamic}` : '',
+                        bond.trustTone ? `Trust: ${bond.trustTone}` : '',
+                        bond.nicknames ? `Nicknames: ${bond.nicknames}` : '',
+                        bond.sharedRituals ? `Rituals: ${bond.sharedRituals}` : '',
+                        bond.currentBeat ? `Current Beat: ${bond.currentBeat}` : '',
+                    ].filter(Boolean).join('\n'),
+                }] : []),
                 ...(meowSummary ? [{ id: 'bd_meow', kind: 'bond', title: 'M.E.O.W. Routine', content: meowSummary }] : []),
                 ...(pawsSummary ? [{ id: 'bd_paws', kind: 'bond', title: 'P.A.W.S. Snapshot', content: pawsSummary }] : []),
             ],
