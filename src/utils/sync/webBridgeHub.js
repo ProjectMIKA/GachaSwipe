@@ -632,7 +632,7 @@ function createWebBridgeHub() {
                     type: BRIDGE_MSG.HOST_HELLO,
                     hostName: config.hubConfig?.hubName || 'GachaSwipe.com',
                     hubKind: 'gachaswipe-web',
-                    appVersion: '2.9.0',
+                    appVersion: '2.9.1',
                     autoSync: config.autoSync !== false,
                     ts: Date.now(),
                 });
@@ -1036,7 +1036,7 @@ function createWebBridgeHub() {
             deviceId: config.deviceId,
             deviceName: 'GachaSwipe (Layla)',
             appOrigin: 'gachaswipe',
-            appVersion: '2.9.0',
+            appVersion: '2.9.1',
             scope: 'all',
             autoSync: config.autoSync !== false,
             exposeLlm: config.exposeLlm !== false,

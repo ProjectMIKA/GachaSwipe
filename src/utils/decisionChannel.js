@@ -120,6 +120,10 @@ export const DECISION_THRESHOLDS = {
     locationArbiterConf: 0.75, // choice confidence ≥ → confident known place → set it directly
     moodConf: 0.7, // score confidence ≥ → mood ticker fill-in commits the heat word
     consentNoul: 0.85, // noul ≥ → confident narrative photo consent (synthetic verdict; all gates still run)
+    soulGrowthYes: 0.72, // noul ≥ → milestone worth journaling / bond update
+    soulGrowthNo: 0.25, // noul ≤ → ordinary banter, skip soulGrowth OOB pass
+    castYes: 0.72, // noul ≥ → recurring NPC / persistent location appeared
+    castNo: 0.25, // noul ≤ → skip castExtract OOB pass
 };
 
 // Clean + dedupe the offered place options and cap them to the host's option budget
@@ -321,6 +325,62 @@ export const DECISION_KINDS = {
             if (!Number.isFinite(p)) return null;
             if (p >= DECISION_THRESHOLDS.consentNoul) return { warrant: true };
             return null; // below confidence → ABSENT → no synthetic verdict
+        },
+    },
+
+    // Living Soul pre-gate: skip expensive soulGrowth OOB pass on ordinary banter.
+    soulGrowthPregate: {
+        timeoutMs: 4000,
+        cooldownMs: 10000,
+        build({ recentExcerpt } = {}) {
+            return {
+                state: `Recent exchange:\n${String(recentExcerpt || '').slice(-650)}`,
+                questions: {
+                    milestone: {
+                        type: 'noul',
+                        instructions: 'Did a genuine emotional milestone, vow, confession, new inside joke, or lasting turning point occur in this exchange? Ordinary banter is false.',
+                        criteria: {
+                            true: 'meaningful milestone worth journaling or updating bond/lore',
+                            false: 'ordinary conversation, no lasting milestone',
+                        },
+                    },
+                },
+            };
+        },
+        validate(answers) {
+            const p = Number(answers?.milestone?.noul);
+            if (!Number.isFinite(p)) return null;
+            if (p >= DECISION_THRESHOLDS.soulGrowthYes) return { warrant: true, score: p };
+            if (p <= DECISION_THRESHOLDS.soulGrowthNo) return { warrant: false, score: p };
+            return null;
+        },
+    },
+
+    // Living Soul cast/location pre-gate: skip castExtract OOB pass when no named NPC/location appeared.
+    castPregate: {
+        timeoutMs: 4000,
+        cooldownMs: 15000,
+        build({ recentExcerpt } = {}) {
+            return {
+                state: `Recent exchange:\n${String(recentExcerpt || '').slice(-650)}`,
+                questions: {
+                    cast: {
+                        type: 'noul',
+                        instructions: 'Did a named recurring side character (NPC) or a distinct persistent named setting/location appear or update in this exchange?',
+                        criteria: {
+                            true: 'a named NPC or distinct persistent location appeared',
+                            false: 'no new or recurring named NPC or location',
+                        },
+                    },
+                },
+            };
+        },
+        validate(answers) {
+            const p = Number(answers?.cast?.noul);
+            if (!Number.isFinite(p)) return null;
+            if (p >= DECISION_THRESHOLDS.castYes) return { warrant: true, score: p };
+            if (p <= DECISION_THRESHOLDS.castNo) return { warrant: false, score: p };
+            return null;
         },
     },
 };

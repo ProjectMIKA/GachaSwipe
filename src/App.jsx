@@ -786,7 +786,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 7.0; // ✨ v2.9.0 THE LIVING SOUL — typed Lorebook (NPC/Location/Episode/Canon), Soul Birth Ceremony, Recall Arbiter, Heart Page & Bond notes
+const TUTORIAL_VERSION = 7.1; // ✨ v2.9.1 THE_MATRIX_OPTIMIZER — KV-cache fix for Lore/Journal, warm-cache-aware compaction, delta attire, Decision pregates & adult presets (BALANCED)
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 
@@ -1511,6 +1511,16 @@ function App({ webPlatform = null }) {
         if (!isOobSupported() || stateRef.current?.enableSessionCompaction === false) return;
         const session = sessionMapRef.current[chatId];
         if (!shouldCompact(messages.length, session)) return;
+        // ✨ v2.9.1: On a warm LOCAL Layla session, let llama.cpp's native context shifting run undisturbed
+        const isWarmLocal = Boolean(
+            warmCacheRef.current
+            && warmCacheRef.current.chatId === chatId
+            && stateRef.current?.neuralLinkMode === 'local'
+        );
+        if (isWarmLocal) {
+            console.log(`[Compactor] ${chatId}: skipping mid-chat compaction (warm local Layla native context shift active)`);
+            return;
+        }
         session.compaction = { atCount: messages.length, inFlight: true };
         const doomedFrom = Math.max(0, session.startIndex);
         const doomedTo = Math.max(doomedFrom, messages.length - COMPACTION_KEEP);
@@ -15389,6 +15399,7 @@ CRITICAL RULES:
         // ✨ MIKA'S SMART KEYWORD MEMORY ENGINE ✨
         let memoryDirectives = "";
         let memoryContext = "";
+        let livingEphemTail = "";
         let injectedMemoryStrings = [];
 
         const seeded = chatSessionMapRef.current[chatId]?.seededMemories || [];
@@ -15459,13 +15470,25 @@ CRITICAL RULES:
                     activeContextText,
                     maxTotalChars: 1800,
                 });
-                const livingParts = [];
-                if (waifu?.bond?.dynamic) livingParts.push(`[BOND: ${waifu.bond.dynamic}${waifu.bond.trustTone ? ` | ${waifu.bond.trustTone}` : ''}${waifu.bond.currentBeat ? ` | Beat: ${waifu.bond.currentBeat}` : ''}]`);
-                if (Array.isArray(waifu?.growthTraits) && waifu.growthTraits.length > 0) livingParts.push(`[EARNED TRAITS: ${waifu.growthTraits.slice(0, 6).join(', ')}]`);
-                if (arbitrated.lore.length > 0) livingParts.push(`[LOREBOOK]\n${arbitrated.lore.map((e) => `- ${e.text}`).join('\n')}`);
-                if (arbitrated.journal.length > 0) livingParts.push(`[PERSONAL_JOURNAL_ECHO]\n${arbitrated.journal.map((j) => `- ${j.text}`).join('\n')}`);
-                if (livingParts.length > 0) {
-                    memoryContext = `${memoryContext}\n\n${livingParts.join('\n\n')}`;
+                const livingStaticParts = [];
+                const livingDynamicParts = [];
+                if (waifu?.bond?.dynamic) livingStaticParts.push(`[BOND: ${waifu.bond.dynamic}${waifu.bond.trustTone ? ` | ${waifu.bond.trustTone}` : ''}${waifu.bond.currentBeat ? ` | Beat: ${waifu.bond.currentBeat}` : ''}]`);
+                if (Array.isArray(waifu?.growthTraits) && waifu.growthTraits.length > 0) livingStaticParts.push(`[EARNED TRAITS: ${waifu.growthTraits.slice(0, 6).join(', ')}]`);
+                if (arbitrated.lore.length > 0) livingDynamicParts.push(`[LOREBOOK]\n${arbitrated.lore.map((e) => `- ${e.text}`).join('\n')}`);
+                if (arbitrated.journal.length > 0) livingDynamicParts.push(`[PERSONAL_JOURNAL_ECHO]\n${arbitrated.journal.map((j) => `- ${j.text}`).join('\n')}`);
+                if (stateRef.current.enablePrefixCache !== false) {
+                    // ✨ v2.9.1 KV-CACHE FIX: dynamic Lore/Journal rides the frozen ephemTail, never Message #0!
+                    if (livingStaticParts.length > 0) {
+                        memoryContext = `${memoryContext}\n\n${livingStaticParts.join('\n\n')}`;
+                    }
+                    if (livingDynamicParts.length > 0) {
+                        livingEphemTail = livingDynamicParts.join('\n\n');
+                    }
+                } else {
+                    const allLiving = [...livingStaticParts, ...livingDynamicParts];
+                    if (allLiving.length > 0) {
+                        memoryContext = `${memoryContext}\n\n${allLiving.join('\n\n')}`;
+                    }
                 }
             }
         } catch (e) { console.error("Smart Memory Error", e); }
@@ -15855,8 +15878,14 @@ ${photoDirective}${stateRef.current.enablePrefixCache === false && dynamicPhotoD
                 const targetIdx = [...cleanHistory].map((m, i) => ({ role: m.role, i })).reverse().find(x => x.role === 'user')?.i ?? (cleanHistory.length - 1);
                 let ephemTail = `\n\n[CURRENT STATUS: Day: ${currentDay} | Time: ${nowTimeStr}`;
                 if (liveStatus) ephemTail += ` | Location: ${liveStatus}`;
-                if (cleanOutfitTags) ephemTail += ` | Current Attire: ${cleanOutfitTags}`;
+                const prevAttireMatch = [...cleanHistory].reverse().find((m) => m?.role === 'user' && typeof m?.ephemTail === 'string' && m.ephemTail.includes('Current Attire:'));
+                const prevAttireVal = prevAttireMatch?.ephemTail?.match(/Current Attire:\s*([^|\]]+)/)?.[1]?.trim() || '';
+                if (cleanOutfitTags && cleanOutfitTags.trim() !== prevAttireVal) ephemTail += ` | Current Attire: ${cleanOutfitTags}`;
                 ephemTail += ` | Sync: ${currentAffection}%]`;
+                // ✨ v2.9.1: Dynamic Lorebook & Journal echo ride the frozen per-turn tail (0 KV prefix bust)
+                if (livingEphemTail) {
+                    ephemTail += `\n${livingEphemTail}`;
+                }
                 // ✨ MIKA'S ZERO-CACHE-BUST RECALLED MEMORY INJECTION ✨
                 if (injectedMemoryStrings.length > 0) {
                     ephemTail += `\n[RELEVANT RECALLED MEMORIES OF ${activeUserName}: ${injectedMemoryStrings.join(' | ')}]`;
@@ -22120,20 +22149,20 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
     const renderSettings = () => {
         const BUILT_IN_PRESETS = {
             'MIKA': {
-                explicitMode: 1, degenMode: true, proactiveOffline: true, proactiveIdle: false, proactiveFavoritesOnly: true, syncSpeed: 'gamified', msgThirst: 0.15, tokenPreset: 'balanced', chatContextLimit: 50, groupChatContextLimit: 40, chatProfileDetail: 'dynamic', groupProfileDetail: 'dynamic', enableMeowEngine: true, enableSelfieAutonomy: true, enableProactiveSelfies: true, chatStyleMode: 'sms', groupChatStyleMode: 'dynamic_sms', bannedTags: ['drooling', 'messy', 'tears', 'heart pupils', 'heavy breathing', 'original', 'ahegao', 'phone', 'smartphone'], enableAtmosphere: false, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: false, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'auto', groupChatPause: false, enableTtsStandard: true, enableTtsGroup: false, enablePrefixCache: true,
+                explicitMode: 2, dynamicExplicit: true, degenMode: true, proactiveOffline: true, proactiveIdle: false, proactiveFavoritesOnly: true, syncSpeed: 'gamified', msgThirst: 0.15, tokenPreset: 'balanced', chatContextLimit: 50, groupChatContextLimit: 40, chatProfileDetail: 'dynamic', groupProfileDetail: 'dynamic', enableMeowEngine: true, enableSelfieAutonomy: true, enableProactiveSelfies: true, chatStyleMode: 'sms', groupChatStyleMode: 'dynamic_sms', bannedTags: ['drooling', 'messy', 'tears', 'heart pupils', 'heavy breathing', 'original', 'ahegao', 'phone', 'smartphone'], enableAtmosphere: false, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: false, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'auto', groupChatPause: false, enableTtsStandard: true, enableTtsGroup: false, enablePrefixCache: true, enableSessionCompaction: true,
                 slottedCartridges: { meow: true, obsession: true, mika_proxy: false, purr: true, daw: false, late_night: true, oob_glass: true, arcade: true, preset_engine: true }
             },
             'LOCAL_ECO': {
-                explicitMode: 0, degenMode: false, proactiveOffline: false, proactiveIdle: false, proactiveFavoritesOnly: true, syncSpeed: 'balanced', msgThirst: 0, tokenPreset: 'eco', chatContextLimit: 20, groupChatContextLimit: 20, chatProfileDetail: 'condensed', groupProfileDetail: 'condensed', enableMeowEngine: false, enableSelfieAutonomy: false, enableProactiveSelfies: false, chatStyleMode: 'sms', groupChatStyleMode: 'dynamic_sms', bannedTags: ['phone', 'smartphone'], enableAtmosphere: false, cinematicChatBg: true, autoQueue: false, silhouetteMode: true, autoUpdateLaylaCards: false, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'local', groupChatPause: true, enableTtsStandard: false, enableTtsGroup: false, enablePrefixCache: true,
-                slottedCartridges: { meow: false, obsession: false, mika_proxy: false, purr: false, daw: false, late_night: false, oob_glass: true, arcade: false, preset_engine: false }
+                explicitMode: 2, dynamicExplicit: true, degenMode: false, proactiveOffline: false, proactiveIdle: false, proactiveFavoritesOnly: true, syncSpeed: 'balanced', msgThirst: 0, tokenPreset: 'eco', chatContextLimit: 24, groupChatContextLimit: 20, chatProfileDetail: 'condensed', groupProfileDetail: 'condensed', enableMeowEngine: true, enableSelfieAutonomy: false, enableProactiveSelfies: false, chatStyleMode: 'sms', groupChatStyleMode: 'dynamic_sms', bannedTags: ['phone', 'smartphone'], enableAtmosphere: false, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: false, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'local', groupChatPause: true, enableTtsStandard: false, enableTtsGroup: false, enablePrefixCache: true, enableSessionCompaction: false,
+                slottedCartridges: { meow: true, obsession: false, mika_proxy: false, purr: false, daw: false, late_night: true, oob_glass: true, arcade: false, preset_engine: false }
             },
             'IMMERSIVE': {
-                explicitMode: 2, degenMode: true, proactiveOffline: true, proactiveIdle: true, proactiveFavoritesOnly: true, syncSpeed: 'realistic', msgThirst: 0.4, tokenPreset: 'full', chatContextLimit: 100, groupChatContextLimit: 100, chatProfileDetail: 'full', groupProfileDetail: 'full', enableMeowEngine: true, enableSelfieAutonomy: true, enableProactiveSelfies: true, chatStyleMode: 'rp_short', groupChatStyleMode: 'dynamic_rp', bannedTags: ['phone', 'smartphone'], enableAtmosphere: true, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: true, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'cloud', groupChatPause: false, enableTtsStandard: true, enableTtsGroup: true, enablePrefixCache: true,
+                explicitMode: 2, dynamicExplicit: true, degenMode: true, proactiveOffline: true, proactiveIdle: true, proactiveFavoritesOnly: true, syncSpeed: 'realistic', msgThirst: 0.4, tokenPreset: 'full', chatContextLimit: 100, groupChatContextLimit: 100, chatProfileDetail: 'full', groupProfileDetail: 'full', enableMeowEngine: true, enableSelfieAutonomy: true, enableProactiveSelfies: true, chatStyleMode: 'rp_short', groupChatStyleMode: 'dynamic_rp', bannedTags: ['phone', 'smartphone'], enableAtmosphere: true, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: true, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'cloud', groupChatPause: false, enableTtsStandard: true, enableTtsGroup: true, enablePrefixCache: true, enableSessionCompaction: true,
                 slottedCartridges: { meow: true, obsession: true, mika_proxy: true, purr: true, daw: true, late_night: true, oob_glass: true, arcade: true, preset_engine: true }
             },
-            'VANILLA': {
-                explicitMode: 0, degenMode: false, proactiveOffline: true, proactiveIdle: false, proactiveFavoritesOnly: true, syncSpeed: 'gamified', msgThirst: 0.15, tokenPreset: 'balanced', chatContextLimit: 50, groupChatContextLimit: 40, chatProfileDetail: 'dynamic', groupProfileDetail: 'dynamic', enableMeowEngine: true, enableSelfieAutonomy: true, enableProactiveSelfies: true, chatStyleMode: 'rp_short', groupChatStyleMode: 'dynamic_sms', bannedTags: ['phone', 'smartphone'], enableAtmosphere: false, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: false, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'auto', groupChatPause: false, enableTtsStandard: true, enableTtsGroup: false, enablePrefixCache: true,
-                slottedCartridges: { meow: true, obsession: true, mika_proxy: false, purr: true, daw: false, late_night: false, oob_glass: true, arcade: true, preset_engine: true }
+            'BALANCED': {
+                explicitMode: 2, dynamicExplicit: true, degenMode: false, proactiveOffline: true, proactiveIdle: false, proactiveFavoritesOnly: true, syncSpeed: 'balanced', msgThirst: 0.15, tokenPreset: 'balanced', chatContextLimit: 40, groupChatContextLimit: 32, chatProfileDetail: 'dynamic', groupProfileDetail: 'dynamic', enableMeowEngine: true, enableSelfieAutonomy: true, enableProactiveSelfies: false, chatStyleMode: 'rp_short', groupChatStyleMode: 'dynamic_sms', bannedTags: ['phone', 'smartphone'], enableAtmosphere: false, cinematicChatBg: true, autoQueue: false, silhouetteMode: false, autoUpdateLaylaCards: false, backgroundSpooling: true, groupChatFlow: 'dynamic', neuralLinkMode: 'auto', groupChatPause: false, enableTtsStandard: true, enableTtsGroup: false, enablePrefixCache: true, enableSessionCompaction: true,
+                slottedCartridges: { meow: true, obsession: false, mika_proxy: false, purr: true, daw: false, late_night: true, oob_glass: true, arcade: true, preset_engine: true }
             }
         };
 
@@ -22936,7 +22965,7 @@ The M.I.K.A. persona, the Layla Network brand, and the bundled artwork are NOT l
                         <div style={{ fontSize: '10px', color: 'var(--text-dim)', marginBottom: '12px', fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", lineHeight: 1.4 }}>
                                 // Select a pre-configured ROM cartridge loadout or save your current deck state!
                             <br /><br />
-                            <span style={{ color: '#00E5FF', fontWeight: 'bold' }}>M.I.K.A:</span> Optimal default. <span style={{ color: '#00FF41', fontWeight: 'bold' }}>LOCAL_ECO:</span> Core-only for local LLMs. <br /><span style={{ color: '#FF107A', fontWeight: 'bold' }}>IMMERSIVE:</span> All {CARTRIDGE_MANIFEST.length} ROMs slotted. <span style={{ color: '#FFD700', fontWeight: 'bold' }}>VANILLA:</span> SFW loadout.
+                            <span style={{ color: '#00E5FF', fontWeight: 'bold' }}>M.I.K.A:</span> Optimal adult default. <span style={{ color: '#00FF41', fontWeight: 'bold' }}>LOCAL_ECO:</span> Tuned for 8K local LLMs. <br /><span style={{ color: '#FF107A', fontWeight: 'bold' }}>IMMERSIVE:</span> All {CARTRIDGE_MANIFEST.length} ROMs slotted (cloud). <span style={{ color: '#FFD700', fontWeight: 'bold' }}>BALANCED:</span> Hybrid local/cloud everyday.
                         </div>
 
                         <div style={{ display: 'flex', gap: '6px', width: '100%', flexWrap: 'wrap', marginBottom: '12px' }}>

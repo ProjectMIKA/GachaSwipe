@@ -8,6 +8,7 @@ import {
 import { arbitrateAutoRecall } from '../src/utils/recallArbiter.js';
 import { buildNpcPortraitPrompt, buildFallbackSoulBirthCard } from '../src/utils/soulBirthEngine.js';
 import { buildCanonicalSoulCharacterRecord, mergeCanonicalSoulCharacter } from '../src/utils/sync/soulSyncV2.js';
+import { DECISION_KINDS, initDecisionCapability, probeDecisionModel, askDecision } from '../src/utils/decisionChannel.js';
 
 describe('GachaSwipe Living Soul port', () => {
     it('supports typed Lorebook entries, Cast Sparks, Recall Arbiter, and Soul Birth helpers', () => {
@@ -57,5 +58,54 @@ describe('GachaSwipe Living Soul port', () => {
         assert.equal(merged.castSparks[0].hits, 2);
         assert.ok(merged.castSparks[0].facts.includes('Works nights'));
         assert.ok(merged.castSparks[0].facts.includes('Brewmaster'));
+    });
+
+    it('exposes soulGrowthPregate and castPregate with fail-closed conservative thresholds', async () => {
+        assert.ok(DECISION_KINDS.soulGrowthPregate);
+        assert.ok(DECISION_KINDS.castPregate);
+
+        let noul = 0.1;
+        initDecisionCapability({
+            classifier: {
+                decision: {
+                    async getStatus() {
+                        return { available: true, provider: 'mock', local: true, max_options: 12 };
+                    },
+                    async make(req) {
+                        const key = Object.keys(req.questions)[0];
+                        return { answers: { [key]: { type: 'noul', noul } } };
+                    },
+                },
+            },
+        });
+        await probeDecisionModel();
+
+        const sgFalse = await askDecision('soulGrowthPregate', { recentExcerpt: 'ordinary banter' });
+        assert.equal(sgFalse.ok, true);
+        assert.equal(sgFalse.data.warrant, false);
+
+        noul = 0.88;
+        const castTrue = await askDecision('castPregate', { recentExcerpt: 'Kira unlocked the Neon Rooftop.' });
+        assert.equal(castTrue.ok, true);
+        assert.equal(castTrue.data.warrant, true);
+
+        // Uncertain mid-band fails closed
+        initDecisionCapability({
+            classifier: {
+                decision: {
+                    async getStatus() {
+                        return { available: true, provider: 'mock', local: true, max_options: 12 };
+                    },
+                    async make(req) {
+                        const key = Object.keys(req.questions)[0];
+                        return { answers: { [key]: { type: 'noul', noul: 0.5 } } };
+                    },
+                },
+            },
+        });
+        await probeDecisionModel();
+        const uncertain = await askDecision('castPregate', { recentExcerpt: 'ambiguous' });
+        assert.equal(uncertain.ok, false);
+        assert.equal(uncertain.error, 'below_threshold');
     });
 });
