@@ -786,7 +786,7 @@ const SPRITE_BG_TOKENS = {
 };
 
 // ✨ MIKA'S TUTORIAL SYSTEM ✨
-const TUTORIAL_VERSION = 7.1; // ✨ v2.9.1 THE_MATRIX_OPTIMIZER — KV-cache fix for Lore/Journal, warm-cache-aware compaction, delta attire, Decision pregates & adult presets (BALANCED)
+const TUTORIAL_VERSION = 7.2; // ✨ v2.9.2 THE_FORGIVING_CHANNEL — forgiving OOB JSON repair + flexible photoTags arrays/aliases/flat-tags rescue
 
 // ✨ MIKA'S TUTORIAL STEP DATABASE ✨
 

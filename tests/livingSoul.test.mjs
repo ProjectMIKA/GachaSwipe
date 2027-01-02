@@ -9,6 +9,7 @@ import { arbitrateAutoRecall } from '../src/utils/recallArbiter.js';
 import { buildNpcPortraitPrompt, buildFallbackSoulBirthCard } from '../src/utils/soulBirthEngine.js';
 import { buildCanonicalSoulCharacterRecord, mergeCanonicalSoulCharacter } from '../src/utils/sync/soulSyncV2.js';
 import { DECISION_KINDS, initDecisionCapability, probeDecisionModel, askDecision } from '../src/utils/decisionChannel.js';
+import { OOB_VALIDATORS, parseJsonReply } from '../src/utils/oobChannel.js';
 
 describe('GachaSwipe Living Soul port', () => {
     it('supports typed Lorebook entries, Cast Sparks, Recall Arbiter, and Soul Birth helpers', () => {
@@ -107,5 +108,21 @@ describe('GachaSwipe Living Soul port', () => {
         const uncertain = await askDecision('castPregate', { recentExcerpt: 'ambiguous' });
         assert.equal(uncertain.ok, false);
         assert.equal(uncertain.error, 'below_threshold');
+    });
+
+    it('forgivingly repairs malformed JSON and accepts arrays, aliases, and flat tags in OOB_VALIDATORS.photoTags', () => {
+        const repaired = parseJsonReply('<think>thinking...\n```json\n{"outfit": ["oversized shirt", "shorts",], "action": "selfie,\ngrin", "setting": "campsite",}\n```');
+        assert.ok(repaired);
+        const v = OOB_VALIDATORS.photoTags(repaired);
+        assert.ok(v);
+        assert.ok(v.outfit.includes('oversized shirt'));
+        assert.ok(v.pose.includes('selfie'));
+        assert.ok(v.env.includes('campsite'));
+
+        const flat = OOB_VALIDATORS.photoTags({ tags: 'outdoors, forest, campsite, oversized shirt, shorts, selfie pose', rating: 'safe' });
+        assert.ok(flat);
+        assert.ok(flat.outfit.includes('oversized shirt'));
+        assert.ok(flat.env.includes('campsite'));
+        assert.equal(OOB_VALIDATORS.photoTags({ outfit: 1, pose: 1, env: 1, deep: 1 }), null);
     });
 });

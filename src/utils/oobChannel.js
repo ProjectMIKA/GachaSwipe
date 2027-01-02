@@ -180,11 +180,50 @@ export function summarizeOobTrace(trace) {
     return { total: list.length, ok, flagged: list.length - ok };
 }
 
-/** Robust JSON extraction — models love fences, prose wrappers and stray thought tags. */
-function parseJsonReply(raw) {
+/** Repair common LLM JSON quirks: smart quotes, trailing commas, raw control chars inside strings, and missing trailing braces. */
+function repairJsonCandidate(src) {
+    let s = String(src || '').replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+    let out = '';
+    let inStr = false;
+    let escaped = false;
+    let braceDepth = 0;
+    let bracketDepth = 0;
+    for (let i = 0; i < s.length; i += 1) {
+        const ch = s[i];
+        if (inStr) {
+            if (escaped) { out += ch; escaped = false; }
+            else if (ch === '\\') { out += ch; escaped = true; }
+            else if (ch === '"') { out += ch; inStr = false; }
+            else if (ch === '\n') out += '\\n';
+            else if (ch === '\r') out += '\\r';
+            else if (ch === '\t') out += '\\t';
+            else out += ch;
+        } else {
+            if (ch === '"') inStr = true;
+            else if (ch === '{') braceDepth += 1;
+            else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+            else if (ch === '[') bracketDepth += 1;
+            else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+            out += ch;
+        }
+    }
+    if (inStr) out += '"';
+    out = out.replace(/,\s*([}\]])/g, '$1');
+    while (bracketDepth > 0) { out += ']'; bracketDepth -= 1; }
+    while (braceDepth > 0) { out += '}'; braceDepth -= 1; }
+    return out.replace(/,\s*([}\]])/g, '$1').trim();
+}
+
+/** Robust JSON extraction — models love fences, prose wrappers, stray thought tags, trailing commas, and raw newlines. */
+export function parseJsonReply(raw) {
     if (!raw || typeof raw !== 'string') return null;
     let work = raw.trim();
-    work = work.replace(/<(?:think|thought)\b[^>]*>[\s\S]*?<\/(?:think|thought)>/gi, '');
+    work = work.replace(/<(?:think|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:think|thought|reasoning)\s*>/gi, '');
+    const openThink = work.match(/<(?:think|thought|reasoning)\b[^>]*>/i);
+    if (openThink && typeof openThink.index === 'number') {
+        const before = work.slice(0, openThink.index).trim();
+        work = before || work.slice(openThink.index + openThink[0].length).trim();
+    }
     const fence = work.match(/```(?:json)?\s*([\s\S]*?)```/i);
     if (fence) work = fence[1].trim();
     const start = work.search(/[{[]/);
@@ -192,8 +231,9 @@ function parseJsonReply(raw) {
     const openCh = work[start];
     const closeCh = openCh === '{' ? '}' : ']';
     const end = work.lastIndexOf(closeCh);
-    if (end <= start) return null;
-    try { return JSON.parse(work.slice(start, end + 1)); } catch (e) { return null; }
+    const slice = end > start ? work.slice(start, end + 1) : work.slice(start);
+    try { return JSON.parse(slice); } catch (e) { /* repair below */ }
+    try { return JSON.parse(repairJsonCandidate(slice)); } catch (e) { return null; }
 }
 
 /**
@@ -717,10 +757,39 @@ export const OOB_ASKS = {
 // ─── Validators: normalize + gate every reply. Return null = treat as ABSENT. ──
 export const OOB_VALIDATORS = {
     photoTags(data) {
-        const sanitizePart = (s) => sanitizeLlmImageTags(String(s || '')).clean;
-        const outfit = sanitizePart(data?.outfit);
-        const pose = sanitizePart(data?.pose_and_expression);
-        const env = sanitizePart(data?.environment);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+        if (
+            typeof data.outfit === 'number'
+            || typeof data.pose === 'number'
+            || typeof data.env === 'number'
+            || typeof data.deep === 'number'
+        ) {
+            return null;
+        }
+        const coerce = (v) => (Array.isArray(v) ? v.map((x) => String(x || '').trim()).filter(Boolean).join(', ') : String(v || ''));
+        const sanitizePart = (s) => sanitizeLlmImageTags(coerce(s)).clean;
+        let outfit = sanitizePart(data?.outfit ?? data?.clothing ?? data?.clothes ?? data?.attire ?? data?.wardrobe);
+        let pose = sanitizePart(data?.pose_and_expression ?? data?.pose ?? data?.pose_expression ?? data?.action ?? data?.expression);
+        let env = sanitizePart(data?.environment ?? data?.env ?? data?.setting ?? data?.background ?? data?.scene);
+        // Flat-tags auto-bucketing rescue (e.g. {"tags": "outdoors, forest, oversized shirt, selfie"})
+        if (!outfit && !pose && !env) {
+            const flatClean = sanitizePart(data?.tags ?? data?.image_tags ?? data?.danbooru_tags ?? (typeof data?.prompt === 'string' && data.prompt.includes(',') ? data.prompt : ''));
+            if (flatClean) {
+                const o = [];
+                const e = [];
+                const p = [];
+                const outfitRe = /\b(?:nude|naked|topless|bottomless|panties|bra|lingerie|underwear|bikini|swimsuit|shirt|tee|hoodie|sweater|dress|skirt|shorts|pants|jeans|jacket|coat|polo|socks|thighhighs|shoes|sneakers|uniform|apron|clothes|outfit)\b/i;
+                const envRe = /\b(?:outdoors|indoors|forest|campsite|camp|woods|beach|room|bedroom|kitchen|cafe|rooftop|arcade|park|library|office|bathroom|living\s+room|couch|bed|window|alley|street|temple|shrine|day|daylight|night|sunset|sunrise|sunny|rain|snow|grass|trees|sky|warm\s+tones|lighting|glow|background)\b/i;
+                for (const tag of flatClean.split(',').map((t) => t.trim()).filter(Boolean)) {
+                    if (outfitRe.test(tag)) o.push(tag);
+                    else if (envRe.test(tag)) e.push(tag);
+                    else p.push(tag);
+                }
+                outfit = o.join(', ');
+                pose = p.join(', ');
+                env = e.join(', ');
+            }
+        }
         const combined = [outfit, pose, env].filter(Boolean).join(', ');
         if (!combined) return null;
         // ✨ DEEP PROMPT ENCODER — OOB scene enrichment (fail-closed): the "deep" object
